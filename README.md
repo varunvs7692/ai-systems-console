@@ -1,9 +1,9 @@
 # AI Systems Control Plane (`web-console`)
 
 Unified **React 19 + TypeScript + Vite** frontend connecting to all three backend microservices (`forge-agent` on `:8000`, `rag-bench` on `:8001`, `lora-forge` on `:8002`):
-- **Forge Agent & OTel Tab:** Launch `Multi-Agent`, `Best-of-N Swarm`, or `Single-Agent` runs, watch live SSE spans, approve/reject pending HITL diffs, and inspect OpenTelemetry latency bars & unified diffs.
-- **GraphRAG & CRAG Tab:** Switch between `GraphRAG`, `ColBERT MaxSim`, `Neural BGE + MS-MARCO CrossEncoder`, and `CRAG Multi-Hop Decomposition`; upload `.pdf` / `.png` / `.md` multimodal files; inspect per-claim faithfulness & semantic cache hits.
-- **LoRA & LLM Internals Tab:** Run live inference with `use_cache` toggle and inspect LoRA forgetting & INT8 ablation metrics.
+- **Forge Agent, MCTS & Tree-sitter Tab:** Launch `MCTS UCB1 Tree Search + Reflexion`, `Multi-Agent`, `Best-of-N Swarm`, or `Single-Agent` runs across `Hybrid RRF` or `BGE + MS-MARCO` neural code retrieval, inspect live SSE spans, Tree-sitter + NetworkX PageRank RepoMap, and live `princeton-nlp/SWE-bench_Lite` instances.
+- **Contextual RAG, HyDE & SciFact Tab:** Switch between `Contextual HyDE + MS-MARCO CrossEncoder`, `GraphRAG`, `ColBERT MaxSim`, and `CRAG Multi-Hop Decomposition`; toggle local `SmolLM2-135M` + NLI claim entailment judge; stream live SSE pipeline stages (`/api/query/stream`); upload `.pdf` / `.png` / `.md` multimodal files; and run live `BeIR/SciFact` benchmarks.
+- **LoRA, FlashAttn & Batching Tab:** Run live inference with `use_cache` toggle, inspect LoRA/INT8 ablation metrics, and trigger live FlashAttention-2 + Continuous Batching Prefix-Cache benchmarks (`/api/internals-bench`).
 
 ## Quickstart
 

@@ -44,6 +44,24 @@ interface ApprovalReq {
   diff_preview: string;
 }
 
+interface PolyglotRank {
+  path: string;
+  score: number;
+}
+
+interface PolyglotMapData {
+  languages: string[];
+  files_indexed: number;
+  cross_file_edges: number;
+  top_pagerank: PolyglotRank[];
+}
+
+interface SweBenchRow {
+  task_id: string;
+  repo: string;
+  description: string;
+}
+
 interface RagCitation {
   chunk_id: string;
   heading_path: string;
@@ -60,6 +78,17 @@ interface RagResult {
   citations: RagCitation[];
 }
 
+interface SciFactArm {
+  arm_name: string;
+  corpus_docs: number;
+  num_queries: number;
+  recall_at_1: number;
+  recall_at_10: number;
+  mrr_at_10: number;
+  ndcg_at_10: number;
+  p95_latency_ms: number;
+}
+
 interface LoraArm {
   arm_name: string;
   trainable_params: number;
@@ -71,6 +100,26 @@ interface LoraArm {
   decode_tokens_per_sec: number;
 }
 
+interface InternalsBench {
+  flash_attention: {
+    seq_len: number;
+    max_abs_diff: number;
+    naive_attn_matrix_bytes: number;
+    tiled_work_buffer_bytes: number;
+    memory_reduction_x: number;
+    flash_ms: number;
+  };
+  continuous_batching: {
+    num_requests: number;
+    prefix_token_hits: number;
+    prefix_hit_rate: number;
+    padding_waste_eliminated_pct: number;
+    compute_ops_reduction_x: number;
+    static_forward_token_ops: number;
+    continuous_forward_token_ops: number;
+  };
+}
+
 export default function App() {
   const [tab, setTab] = useState<TabId>("agents");
   const [health, setHealth] = useState<HealthState>({ forge: false, rag: false, lora: false });
@@ -79,28 +128,37 @@ export default function App() {
   const [tasks, setTasks] = useState<TaskItem[]>([]);
   const [selectedTask, setSelectedTask] = useState("task_08_currency_ledger");
   const [agentMode, setAgentMode] = useState("multi_agent");
+  const [retrievalMode, setRetrievalMode] = useState("hybrid_rrf");
   const [requireHitl, setRequireHitl] = useState(false);
   const [runs, setRuns] = useState<RunSummary[]>([]);
   const [events, setEvents] = useState<string[]>([]);
   const [spans, setSpans] = useState<SpanItem[]>([]);
   const [diffText, setDiffText] = useState("");
   const [pendingHitl, setPendingHitl] = useState<ApprovalReq | null>(null);
+  const [polyglotMap, setPolyglotMap] = useState<PolyglotMapData | null>(null);
+  const [sweTasks, setSweTasks] = useState<SweBenchRow[]>([]);
 
   // RAG Bench state
   const [ragQuery, setRagQuery] = useState(
     "How do OpenTelemetry traces and HITL guardrails secure coding agents?"
   );
-  const [ragStrategy, setRagStrategy] = useState("graph_hybrid_rrf");
+  const [ragStrategy, setRagStrategy] = useState("contextual_hyde_crossencoder");
   const [useCrag, setUseCrag] = useState(false);
+  const [useLocalLlm, setUseLocalLlm] = useState(false);
+  const [useSseStream, setUseSseStream] = useState(true);
+  const [ragStages, setRagStages] = useState<string[]>([]);
   const [ragResult, setRagResult] = useState<RagResult | null>(null);
   const [cragMeta, setCragMeta] = useState<string>("");
   const [uploadStatus, setUploadStatus] = useState("");
+  const [scifactArms, setScifactArms] = useState<SciFactArm[]>([]);
+  const [scifactLoading, setScifactLoading] = useState(false);
 
   // LoRA Forge state
   const [loraPrompt, setLoraPrompt] = useState("tool: find error logs in auth-svc");
   const [useKvCache, setUseKvCache] = useState(true);
   const [loraOutput, setLoraOutput] = useState("");
   const [loraArms, setLoraArms] = useState<LoraArm[]>([]);
+  const [internalsBench, setInternalsBench] = useState<InternalsBench | null>(null);
 
   useEffect(() => {
     const pollHealth = async () => {
@@ -117,6 +175,7 @@ export default function App() {
       if (f && tasks.length === 0) {
         fetch(`${FORGE_URL}/api/tasks`).then((res) => res.json()).then(setTasks).catch(() => {});
         fetch(`${FORGE_URL}/api/runs?limit=10`).then((res) => res.json()).then(setRuns).catch(() => {});
+        fetch(`${FORGE_URL}/api/polyglot-map`).then((res) => res.json()).then(setPolyglotMap).catch(() => {});
       }
       if (l && loraArms.length === 0) {
         fetch(`${LORA_URL}/api/benchmark`)
@@ -140,6 +199,7 @@ export default function App() {
       body: JSON.stringify({
         task_id: selectedTask,
         mode: agentMode,
+        retrieval_mode: retrievalMode,
         require_hitl: requireHitl
       })
     });
@@ -159,12 +219,8 @@ export default function App() {
       es.addEventListener(evt, async (ev) => {
         const data = JSON.parse((ev as MessageEvent).data);
         append(`[${evt}] ${data.name || data.path || ""} ${data.duration_ms ? `${data.duration_ms}ms` : ""}`);
-        if (evt === "approval_required") {
-          setPendingHitl(data.request);
-        }
-        if (evt === "approval_decided") {
-          setPendingHitl(null);
-        }
+        if (evt === "approval_required") setPendingHitl(data.request);
+        if (evt === "approval_decided") setPendingHitl(null);
         if (evt === "run_complete" || evt === "error") {
           es.close();
           const detail = await fetch(`${FORGE_URL}/api/runs/${run_id}`).then((r) => r.json());
@@ -174,6 +230,11 @@ export default function App() {
         }
       });
     }
+  };
+
+  const loadSweBenchLite = async () => {
+    const res = await fetch(`${FORGE_URL}/api/swebench-lite?limit=5`).then((r) => r.json());
+    setSweTasks(res.tasks || []);
   };
 
   const decideHitl = async (approved: boolean) => {
@@ -187,6 +248,7 @@ export default function App() {
 
   const executeRagQuery = async () => {
     setCragMeta("");
+    setRagStages([]);
     if (useCrag) {
       const data = await fetch(`${RAG_URL}/api/crag`, {
         method: "POST",
@@ -199,12 +261,71 @@ export default function App() {
       );
       return;
     }
+
+    if (useSseStream) {
+      const res = await fetch(`${RAG_URL}/api/query/stream`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          query: ragQuery,
+          strategy: ragStrategy,
+          top_k: 5,
+          use_local_llm: useLocalLlm
+        })
+      });
+      const reader = res.body?.getReader();
+      if (!reader) return;
+      const decoder = new TextDecoder();
+      let buf = "";
+      while (true) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buf += decoder.decode(value, { stream: true });
+        for (const block of buf.split("\n\n")) {
+          const dataLine = block.split("\n").find((l) => l.startsWith("data:"));
+          if (!dataLine) continue;
+          try {
+            const evt = JSON.parse(dataLine.slice(5).trim());
+            if (evt.stage === "complete" && evt.response) {
+              setRagResult(evt.response);
+            } else if (evt.stage) {
+              setRagStages((prev) =>
+                prev.some((s) => s.startsWith(`[${evt.stage}]`))
+                  ? prev
+                  : [...prev, `[${evt.stage}] ${evt.detail}`]
+              );
+            }
+          } catch {
+            // partial chunk trimmed on next read
+          }
+        }
+      }
+      return;
+    }
+
     const data = await fetch(`${RAG_URL}/api/query`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ query: ragQuery, strategy: ragStrategy, top_k: 5 })
+      body: JSON.stringify({
+        query: ragQuery,
+        strategy: ragStrategy,
+        top_k: 5,
+        use_local_llm: useLocalLlm
+      })
     }).then((r) => r.json());
     setRagResult(data);
+  };
+
+  const runSciFactEval = async () => {
+    setScifactLoading(true);
+    try {
+      const res = await fetch(`${RAG_URL}/api/scifact-bench?corpus_limit=250&query_limit=15`, {
+        method: "POST"
+      }).then((r) => r.json());
+      setScifactArms(res.arms || []);
+    } finally {
+      setScifactLoading(false);
+    }
   };
 
   const handleFileUpload = async (file: File | null) => {
@@ -225,21 +346,26 @@ export default function App() {
     setLoraOutput(`${res.output}\n\n[ttft=${res.ttft_ms}ms | speed=${res.tokens_per_sec} tok/s | kv_cache=${res.use_cache}]`);
   };
 
+  const runInternalsBench = async () => {
+    const res = await fetch(`${LORA_URL}/api/internals-bench`).then((r) => r.json());
+    setInternalsBench(res);
+  };
+
   const maxSpanMs = Math.max(1, ...spans.map((s) => s.duration_ms || 0));
 
   return (
     <>
       <header className="topbar">
-        <div className="brand">AI Systems Control Plane &mdash; Unified Console</div>
+        <div className="brand">AI Systems Control Plane &mdash; Unified Frontier Console</div>
         <div className="tabs">
           <button className={`tab ${tab === "agents" ? "active" : ""}`} onClick={() => setTab("agents")}>
-            1. Forge Agent &amp; OTel
+            1. Forge Agent, MCTS &amp; Tree-sitter
           </button>
           <button className={`tab ${tab === "rag" ? "active" : ""}`} onClick={() => setTab("rag")}>
-            2. GraphRAG &amp; CRAG
+            2. Contextual RAG, HyDE &amp; SciFact
           </button>
           <button className={`tab ${tab === "llm" ? "active" : ""}`} onClick={() => setTab("llm")}>
-            3. LoRA &amp; LLM Internals
+            3. LoRA, FlashAttn &amp; Batching
           </button>
         </div>
       </header>
@@ -272,10 +398,17 @@ export default function App() {
                 </select>
                 <label>Orchestration Mode</label>
                 <select value={agentMode} onChange={(e) => setAgentMode(e.target.value)}>
+                  <option value="mcts_tree_search">MCTS UCB1 Tree Search + Reflexion</option>
                   <option value="multi_agent">Multi-Agent (Hybrid RRF + Critic)</option>
                   <option value="best_of_n">Best-of-N Parallel Swarm</option>
-                  <option value="multi_agent_no_critic">Multi-Agent (No Critic)</option>
                   <option value="single_agent">Single-Agent Baseline</option>
+                </select>
+                <label>Retrieval Backend</label>
+                <select value={retrievalMode} onChange={(e) => setRetrievalMode(e.target.value)}>
+                  <option value="hybrid_rrf">Hybrid RRF + Tree-sitter PageRank</option>
+                  <option value="neural_rerank">BGE-small + MS-MARCO CrossEncoder</option>
+                  <option value="bm25">Okapi BM25</option>
+                  <option value="grep">Grep Baseline</option>
                 </select>
                 <label style={{ display: "flex", alignItems: "center", gap: 8, marginTop: 12 }}>
                   <input
@@ -288,6 +421,9 @@ export default function App() {
                 </label>
                 <button className="btn" onClick={launchAgentRun} disabled={!health.forge}>
                   Run Pipeline
+                </button>
+                <button className="btn sec" onClick={loadSweBenchLite} disabled={!health.forge}>
+                  Fetch SWE-bench Lite
                 </button>
               </div>
 
@@ -345,6 +481,37 @@ export default function App() {
                   <pre>{diffText || "(no diff yet)"}</pre>
                 </div>
               </div>
+
+              {polyglotMap && (
+                <div className="card">
+                  <h3>Polyglot Tree-sitter RepoMap ({polyglotMap.languages.join(", ")} &middot; {polyglotMap.cross_file_edges} edges)</h3>
+                  <table>
+                    <thead>
+                      <tr><th>File</th><th>NetworkX PageRank</th></tr>
+                    </thead>
+                    <tbody>
+                      {polyglotMap.top_pagerank.slice(0, 6).map((item) => (
+                        <tr key={item.path}>
+                          <td>{item.path}</td>
+                          <td>{item.score.toFixed(5)}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+
+              {sweTasks.length > 0 && (
+                <div className="card">
+                  <h3>Verified princeton-nlp/SWE-bench_Lite Instances</h3>
+                  {sweTasks.map((s) => (
+                    <div key={s.task_id} style={{ padding: "8px 0", borderBottom: "1px solid var(--border)", fontSize: 12 }}>
+                      <strong style={{ color: "var(--accent)" }}>{s.task_id}</strong> ({s.repo})
+                      <div style={{ color: "var(--muted)", marginTop: 4 }}>{s.description}...</div>
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
           </div>
         )}
@@ -358,22 +525,29 @@ export default function App() {
                 <textarea rows={3} value={ragQuery} onChange={(e) => setRagQuery(e.target.value)} />
                 <label>Strategy</label>
                 <select value={ragStrategy} onChange={(e) => setRagStrategy(e.target.value)} disabled={useCrag}>
+                  <option value="contextual_hyde_crossencoder">Contextual HyDE + MS-MARCO CrossEncoder</option>
+                  <option value="neural_bge_crossencoder">Neural BGE + MS-MARCO CrossEncoder</option>
                   <option value="graph_hybrid_rrf">GraphRAG + Hybrid RRF</option>
                   <option value="colbert_maxsim">ColBERT Late-Interaction MaxSim</option>
-                  <option value="neural_bge_crossencoder">Neural BGE + MS-MARCO CrossEncoder</option>
                   <option value="hybrid_rrf_rerank">Hybrid RRF + MMR Rerank</option>
                 </select>
-                <label style={{ display: "flex", alignItems: "center", gap: 8, marginTop: 12 }}>
-                  <input
-                    type="checkbox"
-                    style={{ width: "auto" }}
-                    checked={useCrag}
-                    onChange={(e) => setUseCrag(e.target.checked)}
-                  />
+                <label style={{ display: "flex", alignItems: "center", gap: 8, marginTop: 10 }}>
+                  <input type="checkbox" style={{ width: "auto" }} checked={useLocalLlm} onChange={(e) => setUseLocalLlm(e.target.checked)} />
+                  Use Local SmolLM2-135M + NLI Entailment Judge
+                </label>
+                <label style={{ display: "flex", alignItems: "center", gap: 8, marginTop: 6 }}>
+                  <input type="checkbox" style={{ width: "auto" }} checked={useSseStream} onChange={(e) => setUseSseStream(e.target.checked)} disabled={useCrag} />
+                  Stream SSE Stages (/api/query/stream)
+                </label>
+                <label style={{ display: "flex", alignItems: "center", gap: 8, marginTop: 6 }}>
+                  <input type="checkbox" style={{ width: "auto" }} checked={useCrag} onChange={(e) => setUseCrag(e.target.checked)} />
                   Enable Corrective RAG (CRAG) Multi-Hop Agent
                 </label>
                 <button className="btn" onClick={executeRagQuery} disabled={!health.rag}>
                   Execute Search
+                </button>
+                <button className="btn sec" onClick={runSciFactEval} disabled={!health.rag || scifactLoading}>
+                  {scifactLoading ? "Running SciFact..." : "Run BeIR/SciFact Eval"}
                 </button>
               </div>
               <div className="card">
@@ -388,6 +562,13 @@ export default function App() {
             </div>
 
             <div>
+              {ragStages.length > 0 && (
+                <div className="card">
+                  <h3>Live SSE RAG Trace</h3>
+                  <pre>{ragStages.join("\n")}</pre>
+                </div>
+              )}
+
               <div className="card">
                 <h3>Grounded Answer &amp; Faithfulness Judge</h3>
                 {cragMeta && <p style={{ fontSize: 12, color: "var(--accent)" }}>{cragMeta}</p>}
@@ -411,49 +592,98 @@ export default function App() {
                   <p style={{ color: "var(--muted)", fontSize: 13 }}>Run a query against rag-bench (:8001).</p>
                 )}
               </div>
+
+              {scifactArms.length > 0 && (
+                <div className="card">
+                  <h3>Public Academic BeIR/SciFact Benchmark ({scifactArms[0].corpus_docs} docs &middot; {scifactArms[0].num_queries} queries)</h3>
+                  <table>
+                    <thead>
+                      <tr><th>Arm</th><th>R@1</th><th>R@10</th><th>MRR@10</th><th>NDCG@10</th><th>p95 ms</th></tr>
+                    </thead>
+                    <tbody>
+                      {scifactArms.map((a) => (
+                        <tr key={a.arm_name}>
+                          <td>{a.arm_name}</td>
+                          <td>{a.recall_at_1.toFixed(3)}</td>
+                          <td>{a.recall_at_10.toFixed(3)}</td>
+                          <td>{a.mrr_at_10.toFixed(3)}</td>
+                          <td>{a.ndcg_at_10.toFixed(3)}</td>
+                          <td>{a.p95_latency_ms}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
             </div>
           </div>
         )}
 
         {tab === "llm" && (
-          <div className="grid-2">
-            <div className="card">
-              <h3>LoRA-Merged NanoLLM Inference Playground</h3>
-              <label>Prompt</label>
-              <input value={loraPrompt} onChange={(e) => setLoraPrompt(e.target.value)} />
-              <label style={{ display: "flex", alignItems: "center", gap: 8, marginTop: 12 }}>
-                <input
-                  type="checkbox"
-                  style={{ width: "auto" }}
-                  checked={useKvCache}
-                  onChange={(e) => setUseKvCache(e.target.checked)}
-                />
-                Incremental KV-Cache Enabled
-              </label>
-              <button className="btn" onClick={generateLora} disabled={!health.lora}>
-                Generate Tokens
-              </button>
-              <pre style={{ marginTop: 12 }}>{loraOutput || "(output appears here)"}</pre>
+          <div>
+            <div className="grid-2">
+              <div className="card">
+                <h3>LoRA-Merged NanoLLM Inference Playground</h3>
+                <label>Prompt</label>
+                <input value={loraPrompt} onChange={(e) => setLoraPrompt(e.target.value)} />
+                <label style={{ display: "flex", alignItems: "center", gap: 8, marginTop: 12 }}>
+                  <input
+                    type="checkbox"
+                    style={{ width: "auto" }}
+                    checked={useKvCache}
+                    onChange={(e) => setUseKvCache(e.target.checked)}
+                  />
+                  Incremental KV-Cache Enabled
+                </label>
+                <button className="btn" onClick={generateLora} disabled={!health.lora}>
+                  Generate Tokens
+                </button>
+                <button className="btn sec" onClick={runInternalsBench} disabled={!health.lora}>
+                  Benchmark FlashAttn &amp; Batching
+                </button>
+                <pre style={{ marginTop: 12 }}>{loraOutput || "(output appears here)"}</pre>
+              </div>
+              <div className="card">
+                <h3>LoRA, Forgetting &amp; INT8 Ablation Matrix</h3>
+                <table>
+                  <thead>
+                    <tr><th>Arm</th><th>Trainable</th><th>Tool Acc</th><th>Retention</th><th>Size KB</th></tr>
+                  </thead>
+                  <tbody>
+                    {loraArms.map((a) => (
+                      <tr key={a.arm_name}>
+                        <td>{a.arm_name}</td>
+                        <td>{a.trainable_pct}%</td>
+                        <td>{(a.tool_exact_acc * 100).toFixed(0)}%</td>
+                        <td>{(a.general_retention_acc * 100).toFixed(0)}%</td>
+                        <td>{a.size_kb.toFixed(1)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
             </div>
-            <div className="card">
-              <h3>LoRA, Forgetting &amp; INT8 Ablation Matrix</h3>
-              <table>
-                <thead>
-                  <tr><th>Arm</th><th>Trainable</th><th>Tool Acc</th><th>Retention</th><th>Size KB</th></tr>
-                </thead>
-                <tbody>
-                  {loraArms.map((a) => (
-                    <tr key={a.arm_name}>
-                      <td>{a.arm_name}</td>
-                      <td>{a.trainable_pct}%</td>
-                      <td>{(a.tool_exact_acc * 100).toFixed(0)}%</td>
-                      <td>{(a.general_retention_acc * 100).toFixed(0)}%</td>
-                      <td>{a.size_kb.toFixed(1)}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+
+            {internalsBench && (
+              <div className="grid-2">
+                <div className="card">
+                  <h3>FlashAttention-2 Online Softmax (seq={internalsBench.flash_attention.seq_len})</h3>
+                  <div style={{ fontSize: 13, lineHeight: 1.7 }}>
+                    <div>Max Diff vs PyTorch SDPA: <strong>{internalsBench.flash_attention.max_abs_diff.toExponential(2)}</strong></div>
+                    <div>Memory Reduction: <strong>{internalsBench.flash_attention.memory_reduction_x}x</strong></div>
+                    <div>Naive O(N&sup2;) vs Tiled Buffer: <strong>{internalsBench.flash_attention.naive_attn_matrix_bytes.toLocaleString()} B &rarr; {internalsBench.flash_attention.tiled_work_buffer_bytes.toLocaleString()} B</strong></div>
+                  </div>
+                </div>
+                <div className="card">
+                  <h3>Continuous Batching &amp; Prefix KV-Cache</h3>
+                  <div style={{ fontSize: 13, lineHeight: 1.7 }}>
+                    <div>Prefix Cache Hit Rate: <strong>{(internalsBench.continuous_batching.prefix_hit_rate * 100).toFixed(1)}% ({internalsBench.continuous_batching.prefix_token_hits} tokens reused)</strong></div>
+                    <div>Padding Waste Eliminated: <strong>{internalsBench.continuous_batching.padding_waste_eliminated_pct}%</strong></div>
+                    <div>Forward Token Ops: <strong>{internalsBench.continuous_batching.static_forward_token_ops} &rarr; {internalsBench.continuous_batching.continuous_forward_token_ops} ({internalsBench.continuous_batching.compute_ops_reduction_x}x fewer ops)</strong></div>
+                  </div>
+                </div>
+              </div>
+            )}
           </div>
         )}
       </main>

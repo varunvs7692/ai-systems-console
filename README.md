@@ -1,6 +1,6 @@
 # AI Systems Control Plane (`web-console`)
 
-Unified **React 19 + TypeScript + Vite** observatory frontend connecting to all three backend microservices (`forge-agent` on `:8000`, `rag-bench` on `:8001`, `lora-forge` on `:8002`, configurable via `VITE_FORGE_URL`, `VITE_RAG_URL`, `VITE_LORA_URL`, `VITE_API_KEY` and deployable on Vercel via [`vercel.json`](vercel.json)):
+Unified **React 19 + TypeScript + Vite** observatory frontend connecting to all three backend microservices (`forge-agent` on `:8000`, `rag-bench` on `:8001`, `lora-forge` on `:8002`) via server-side `/proxy/forge`, `/proxy/rag`, and `/proxy/lora` proxies in [`vite.config.ts`](vite.config.ts) & [`nginx.conf`](nginx.conf) (no API keys in browser JS bundles; optional `BACKEND_API_KEY` / per-service `*_API_KEY` stays strictly server-side). Deployable on Vercel via [`vercel.json`](vercel.json):
 
 ![Forge Agent OTel Waterfall & Syntax Diff Console](docs/screenshots/tab_agents.png)
 
@@ -30,3 +30,9 @@ npm run build      # Verified: tsc -b && vite build (29 modules)
 npm run test:e2e   # Verified: Playwright Edge/Chromium UI test across all 4 tabs
 npm run dev        # Serves UI on http://127.0.0.1:3000
 ```
+
+## What This Proves / What This Does NOT Prove
+
+| What Is Proven (Verified Locally) | What Is NOT Proven Here |
+|---|---|
+| Live React UI, SSE streaming traces, HITL approvals, error states, and `/metrics` OpenMetrics scraping across all 4 tabs (`npm run test:e2e` passing with `0` console errors) with server-side proxy auth isolation. | Multi-replica Kubernetes HPA autoscaling, live Docker Compose Prometheus/Grafana containers, or hosted Vercel/Render cloud deploys (`Docker Desktop` daemon was offline on this host; validated config via `docker compose config --quiet`). |

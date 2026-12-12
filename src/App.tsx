@@ -2,15 +2,12 @@ import { useEffect, useState } from "react";
 
 type TabId = "agents" | "rag" | "llm" | "telemetry";
 
-const FORGE_URL = import.meta.env.VITE_FORGE_URL || "http://127.0.0.1:8000";
-const RAG_URL = import.meta.env.VITE_RAG_URL || "http://127.0.0.1:8001";
-const LORA_URL = import.meta.env.VITE_LORA_URL || "http://127.0.0.1:8002";
-const API_TOKEN = import.meta.env.VITE_API_KEY || "";
+const FORGE_URL = import.meta.env.VITE_FORGE_URL || "/proxy/forge";
+const RAG_URL = import.meta.env.VITE_RAG_URL || "/proxy/rag";
+const LORA_URL = import.meta.env.VITE_LORA_URL || "/proxy/lora";
 
 function apiHeaders(extra?: Record<string, string>): Record<string, string> {
-  const base: Record<string, string> = { ...(extra || {}) };
-  if (API_TOKEN) base.Authorization = `Bearer ${API_TOKEN}`;
-  return base;
+  return { ...(extra || {}) };
 }
 
 interface HealthState {

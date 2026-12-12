@@ -13,5 +13,8 @@ test("control plane UI renders all 3 tabs cleanly without console errors", async
 
   await page.getByRole("button", { name: /3\. LoRA/ }).click();
   await expect(page.getByText("LoRA-Merged NanoLLM Inference Playground")).toBeVisible();
+
+  await page.getByRole("button", { name: /4\. Prometheus/ }).click();
+  await expect(page.getByText("Raw Prometheus / OpenMetrics Exposition")).toBeVisible();
   expect(errors).toEqual([]);
 });

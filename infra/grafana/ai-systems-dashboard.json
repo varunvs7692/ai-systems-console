@@ -1,0 +1,35 @@
+{
+  "title": "AI Engineering Stack — Production Telemetry",
+  "schemaVersion": 39,
+  "version": 1,
+  "panels": [
+    {
+      "id": 1,
+      "type": "timeseries",
+      "title": "HTTP Requests Rate across Microservices",
+      "targets": [{ "expr": "sum by (service) (rate(http_requests_total[1m]))" }]
+    },
+    {
+      "id": 2,
+      "type": "timeseries",
+      "title": "Average Request Latency (s)",
+      "targets": [
+        {
+          "expr": "rate(http_request_duration_seconds_sum[1m]) / clamp_min(rate(http_request_duration_seconds_count[1m]), 1)"
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "type": "stat",
+      "title": "PII Redactions Triggered",
+      "targets": [{ "expr": "sum(pii_redactions_total)" }]
+    },
+    {
+      "id": 4,
+      "type": "stat",
+      "title": "429 Rate Limit & 401 Auth Blocks",
+      "targets": [{ "expr": "sum(security_rate_limited_total) + sum(security_auth_rejections_total)" }]
+    }
+  ]
+}

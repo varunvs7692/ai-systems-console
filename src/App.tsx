@@ -62,6 +62,16 @@ interface SweBenchRow {
   description: string;
 }
 
+interface SweLocRow {
+  mode: string;
+  tasks_evaluated: number;
+  mean_repo_files: number;
+  recall_at_1: number;
+  recall_at_5: number;
+  mrr: number;
+  mean_latency_ms: number;
+}
+
 interface RagCitation {
   chunk_id: string;
   heading_path: string;
@@ -137,6 +147,8 @@ export default function App() {
   const [pendingHitl, setPendingHitl] = useState<ApprovalReq | null>(null);
   const [polyglotMap, setPolyglotMap] = useState<PolyglotMapData | null>(null);
   const [sweTasks, setSweTasks] = useState<SweBenchRow[]>([]);
+  const [sweLocRows, setSweLocRows] = useState<SweLocRow[]>([]);
+  const [sweLocLoading, setSweLocLoading] = useState(false);
 
   // RAG Bench state
   const [ragQuery, setRagQuery] = useState(
@@ -237,6 +249,18 @@ export default function App() {
     setSweTasks(res.tasks || []);
   };
 
+  const runSweBenchLocalization = async () => {
+    setSweLocLoading(true);
+    try {
+      const res = await fetch(`${FORGE_URL}/api/swebench-localize?limit=4`, {
+        method: "POST"
+      }).then((r) => r.json());
+      setSweLocRows(res.summaries || []);
+    } finally {
+      setSweLocLoading(false);
+    }
+  };
+
   const decideHitl = async (approved: boolean) => {
     if (!pendingHitl) return;
     await fetch(`${FORGE_URL}/api/approvals/${pendingHitl.request_id}`, {
@@ -277,27 +301,35 @@ export default function App() {
       if (!reader) return;
       const decoder = new TextDecoder();
       let buf = "";
+      const processBlock = (block: string) => {
+        const dataLine = block.split("\n").find((l) => l.startsWith("data:"));
+        if (!dataLine) return;
+        try {
+          const evt = JSON.parse(dataLine.slice(5).trim());
+          if (evt.stage === "complete" && evt.response) {
+            setRagResult(evt.response);
+          } else if (evt.stage) {
+            setRagStages((prev) =>
+              prev.some((s) => s.startsWith(`[${evt.stage}]`))
+                ? prev
+                : [...prev, `[${evt.stage}] ${evt.detail}`]
+            );
+          }
+        } catch {
+          // ignore malformed partial frame
+        }
+      };
       while (true) {
         const { value, done } = await reader.read();
-        if (done) break;
-        buf += decoder.decode(value, { stream: true });
-        for (const block of buf.split("\n\n")) {
-          const dataLine = block.split("\n").find((l) => l.startsWith("data:"));
-          if (!dataLine) continue;
-          try {
-            const evt = JSON.parse(dataLine.slice(5).trim());
-            if (evt.stage === "complete" && evt.response) {
-              setRagResult(evt.response);
-            } else if (evt.stage) {
-              setRagStages((prev) =>
-                prev.some((s) => s.startsWith(`[${evt.stage}]`))
-                  ? prev
-                  : [...prev, `[${evt.stage}] ${evt.detail}`]
-              );
-            }
-          } catch {
-            // partial chunk trimmed on next read
-          }
+        if (done) {
+          if (buf.trim()) processBlock(buf);
+          break;
+        }
+        buf += decoder.decode(value, { stream: true }).replace(/\r\n/g, "\n");
+        const frames = buf.split("\n\n");
+        buf = frames.pop() || "";
+        for (const frame of frames) {
+          processBlock(frame);
         }
       }
       return;
@@ -425,6 +457,9 @@ export default function App() {
                 <button className="btn sec" onClick={loadSweBenchLite} disabled={!health.forge}>
                   Fetch SWE-bench Lite
                 </button>
+                <button className="btn sec" onClick={runSweBenchLocalization} disabled={!health.forge || sweLocLoading}>
+                  {sweLocLoading ? "Cloning & Benchmarking..." : "Run Cloned Repo Localization"}
+                </button>
               </div>
 
               {pendingHitl && (
@@ -501,6 +536,29 @@ export default function App() {
                 </div>
               )}
 
+              {sweLocRows.length > 0 && (
+                <div className="card">
+                  <h3>Cloned GitHub SWE-bench_Lite Localization (avg {sweLocRows[0].mean_repo_files} files/repo)</h3>
+                  <table>
+                    <thead>
+                      <tr><th>Mode</th><th>Tasks</th><th>R@1</th><th>R@5</th><th>MRR</th><th>ms</th></tr>
+                    </thead>
+                    <tbody>
+                      {sweLocRows.map((row) => (
+                        <tr key={row.mode}>
+                          <td>{row.mode}</td>
+                          <td>{row.tasks_evaluated}</td>
+                          <td>{(row.recall_at_1 * 100).toFixed(1)}%</td>
+                          <td>{(row.recall_at_5 * 100).toFixed(1)}%</td>
+                          <td>{row.mrr.toFixed(3)}</td>
+                          <td>{row.mean_latency_ms}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+
               {sweTasks.length > 0 && (
                 <div className="card">
                   <h3>Verified princeton-nlp/SWE-bench_Lite Instances</h3>
@@ -526,6 +584,7 @@ export default function App() {
                 <label>Strategy</label>
                 <select value={ragStrategy} onChange={(e) => setRagStrategy(e.target.value)} disabled={useCrag}>
                   <option value="contextual_hyde_crossencoder">Contextual HyDE + MS-MARCO CrossEncoder</option>
+                  <option value="neural_colbert_maxsim">Neural ColBERT MaxSim (BGE Tokens)</option>
                   <option value="neural_bge_crossencoder">Neural BGE + MS-MARCO CrossEncoder</option>
                   <option value="graph_hybrid_rrf">GraphRAG + Hybrid RRF</option>
                   <option value="colbert_maxsim">ColBERT Late-Interaction MaxSim</option>

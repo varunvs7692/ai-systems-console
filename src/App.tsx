@@ -178,20 +178,23 @@ function renderDiffViewer(diff: string) {
 export default function App() {
   const [tab, setTab] = useState<TabId>("agents");
   const [health, setHealth] = useState<HealthState>({ forge: false, rag: false, lora: false });
+  const [uiError, setUiError] = useState<string | null>(null);
 
   // Forge Agent state
   const [tasks, setTasks] = useState<TaskItem[]>([]);
   const [selectedTask, setSelectedTask] = useState("task_08_currency_ledger");
-  const [agentMode, setAgentMode] = useState("multi_agent");
+  const [agentMode, setAgentMode] = useState("mcts_tree_search");
   const [retrievalMode, setRetrievalMode] = useState("hybrid_rrf");
   const [requireHitl, setRequireHitl] = useState(false);
   const [runs, setRuns] = useState<RunSummary[]>([]);
+  const [runLoading, setRunLoading] = useState(false);
   const [events, setEvents] = useState<string[]>([]);
   const [spans, setSpans] = useState<SpanItem[]>([]);
   const [diffText, setDiffText] = useState("");
   const [pendingHitl, setPendingHitl] = useState<ApprovalReq | null>(null);
   const [polyglotMap, setPolyglotMap] = useState<PolyglotMapData | null>(null);
   const [sweTasks, setSweTasks] = useState<SweBenchRow[]>([]);
+  const [sweTasksLoading, setSweTasksLoading] = useState(false);
   const [sweLocRows, setSweLocRows] = useState<SweLocRow[]>([]);
   const [sweLocLoading, setSweLocLoading] = useState(false);
 
@@ -203,6 +206,7 @@ export default function App() {
   const [useCrag, setUseCrag] = useState(false);
   const [useLocalLlm, setUseLocalLlm] = useState(false);
   const [useSseStream, setUseSseStream] = useState(true);
+  const [ragLoading, setRagLoading] = useState(false);
   const [ragStages, setRagStages] = useState<string[]>([]);
   const [ragResult, setRagResult] = useState<RagResult | null>(null);
   const [cragMeta, setCragMeta] = useState<string>("");
@@ -213,6 +217,8 @@ export default function App() {
   // LoRA Forge state
   const [loraPrompt, setLoraPrompt] = useState("tool: find error logs in auth-svc");
   const [useKvCache, setUseKvCache] = useState(true);
+  const [loraLoading, setLoraLoading] = useState(false);
+  const [internalsLoading, setInternalsLoading] = useState(false);
   const [loraOutput, setLoraOutput] = useState("");
   const [loraArms, setLoraArms] = useState<LoraArm[]>([]);
   const [internalsBench, setInternalsBench] = useState<InternalsBench | null>(null);
@@ -261,13 +267,36 @@ export default function App() {
       const [f, r, l] = await Promise.all([check(FORGE_URL), check(RAG_URL), check(LORA_URL)]);
       setHealth({ forge: f, rag: r, lora: l });
       if (f && tasks.length === 0) {
-        fetch(`${FORGE_URL}/api/tasks`, { headers: apiHeaders() }).then((res) => res.json()).then(setTasks).catch(() => {});
-        fetch(`${FORGE_URL}/api/runs?limit=10`, { headers: apiHeaders() }).then((res) => res.json()).then(setRuns).catch(() => {});
-        fetch(`${FORGE_URL}/api/polyglot-map`, { headers: apiHeaders() }).then((res) => res.json()).then(setPolyglotMap).catch(() => {});
+        fetch(`${FORGE_URL}/api/tasks`, { headers: apiHeaders() })
+          .then((res) => (res.ok ? res.json() : Promise.reject(new Error(`HTTP ${res.status}`))))
+          .then(setTasks)
+          .catch(() => {});
+        fetch(`${FORGE_URL}/api/runs?limit=10`, { headers: apiHeaders() })
+          .then((res) => (res.ok ? res.json() : Promise.reject(new Error(`HTTP ${res.status}`))))
+          .then(setRuns)
+          .catch(() => {});
+      }
+      if (f && !polyglotMap) {
+        fetch(`${FORGE_URL}/api/polyglot-map`, { headers: apiHeaders() })
+          .then((res) => (res.ok ? res.json() : null))
+          .then((d) => {
+            if (d && Array.isArray(d.top_pagerank)) setPolyglotMap(d);
+          })
+          .catch(() => {});
+      }
+      if (f) {
+        fetch(`${FORGE_URL}/api/approvals`, { headers: apiHeaders() })
+          .then((res) => (res.ok ? res.json() : []))
+          .then((items: ApprovalReq[]) => {
+            if (Array.isArray(items) && items.length > 0) {
+              setPendingHitl(items[0]);
+            }
+          })
+          .catch(() => {});
       }
       if (l && loraArms.length === 0) {
         fetch(`${LORA_URL}/api/benchmark`, { headers: apiHeaders() })
-          .then((res) => res.json())
+          .then((res) => (res.ok ? res.json() : Promise.reject(new Error(`HTTP ${res.status}`))))
           .then((d) => setLoraArms(d.report?.arms || []))
           .catch(() => {});
       }
@@ -279,64 +308,105 @@ export default function App() {
       fetchMetricsSnapshot();
     }, 6000);
     return () => clearInterval(id);
-  }, [tasks.length, loraArms.length]);
+  }, [tasks.length, loraArms.length, polyglotMap]);
+
+  const inspectRun = async (runId: string) => {
+    try {
+      setUiError(null);
+      const res = await fetch(`${FORGE_URL}/api/runs/${runId}`, { headers: apiHeaders() });
+      if (!res.ok) throw new Error(`Run detail HTTP ${res.status}`);
+      const detail = await res.json();
+      setSpans(detail.spans || []);
+      setDiffText(detail.run?.diff || "(no diff)");
+    } catch (err) {
+      setUiError(String(err));
+    }
+  };
 
   const launchAgentRun = async () => {
+    setUiError(null);
+    setRunLoading(true);
     setEvents(["Launching agent pipeline..."]);
     setDiffText("");
     setSpans([]);
-    const res = await fetch(`${FORGE_URL}/api/runs`, {
-      method: "POST",
-      headers: apiHeaders({ "Content-Type": "application/json" }),
-      body: JSON.stringify({
-        task_id: selectedTask,
-        mode: agentMode,
-        retrieval_mode: retrievalMode,
-        require_hitl: requireHitl
-      })
-    });
-    const { run_id } = (await res.json()) as { run_id: string };
-    const es = new EventSource(`${FORGE_URL}/api/runs/${run_id}/events`);
-
-    const append = (line: string) => setEvents((prev) => [...prev.slice(-40), line]);
-    for (const evt of [
-      "span_start",
-      "span_end",
-      "patch_applied",
-      "approval_required",
-      "approval_decided",
-      "run_complete",
-      "error"
-    ]) {
-      es.addEventListener(evt, async (ev) => {
-        const data = JSON.parse((ev as MessageEvent).data);
-        append(`[${evt}] ${data.name || data.path || ""} ${data.duration_ms ? `${data.duration_ms}ms` : ""}`);
-        if (evt === "approval_required") setPendingHitl(data.request);
-        if (evt === "approval_decided") setPendingHitl(null);
-        if (evt === "run_complete" || evt === "error") {
-          es.close();
-          const detail = await fetch(`${FORGE_URL}/api/runs/${run_id}`, { headers: apiHeaders() }).then((r) => r.json());
-          setSpans(detail.spans || []);
-          setDiffText(detail.run?.diff || "(no diff)");
-          fetch(`${FORGE_URL}/api/runs?limit=10`, { headers: apiHeaders() }).then((r) => r.json()).then(setRuns).catch(() => {});
-        }
+    try {
+      const res = await fetch(`${FORGE_URL}/api/runs`, {
+        method: "POST",
+        headers: apiHeaders({ "Content-Type": "application/json" }),
+        body: JSON.stringify({
+          task_id: selectedTask,
+          mode: agentMode,
+          retrieval_mode: retrievalMode,
+          require_hitl: requireHitl
+        })
       });
+      if (!res.ok) throw new Error(`Start run failed: HTTP ${res.status}`);
+      const { run_id } = (await res.json()) as { run_id: string };
+      const es = new EventSource(`${FORGE_URL}/api/runs/${run_id}/events`);
+      const append = (line: string) => setEvents((prev) => [...prev.slice(-40), line]);
+      es.onerror = () => {
+        es.close();
+        setRunLoading(false);
+      };
+      for (const evt of [
+        "span_start",
+        "span_end",
+        "patch_applied",
+        "approval_required",
+        "approval_decided",
+        "run_complete",
+        "error"
+      ]) {
+        es.addEventListener(evt, async (ev) => {
+          const data = JSON.parse((ev as MessageEvent).data);
+          append(`[${evt}] ${data.name || data.path || data.message || ""} ${data.duration_ms ? `${data.duration_ms}ms` : ""}`);
+          if (evt === "approval_required") setPendingHitl(data.request);
+          if (evt === "approval_decided") setPendingHitl(null);
+          if (evt === "run_complete" || evt === "error") {
+            es.close();
+            setRunLoading(false);
+            await inspectRun(run_id);
+            fetch(`${FORGE_URL}/api/runs?limit=10`, { headers: apiHeaders() })
+              .then((r) => r.json())
+              .then(setRuns)
+              .catch(() => {});
+          }
+        });
+      }
+    } catch (err) {
+      setRunLoading(false);
+      setUiError(String(err));
     }
   };
 
   const loadSweBenchLite = async () => {
-    const res = await fetch(`${FORGE_URL}/api/swebench-lite?limit=5`, { headers: apiHeaders() }).then((r) => r.json());
-    setSweTasks(res.tasks || []);
+    setUiError(null);
+    setSweTasksLoading(true);
+    try {
+      const res = await fetch(`${FORGE_URL}/api/swebench-lite?limit=5`, { headers: apiHeaders() });
+      if (!res.ok) throw new Error(`SWE-bench Lite fetch failed: HTTP ${res.status}`);
+      const data = await res.json();
+      setSweTasks(data.tasks || []);
+    } catch (err) {
+      setUiError(String(err));
+    } finally {
+      setSweTasksLoading(false);
+    }
   };
 
   const runSweBenchLocalization = async () => {
+    setUiError(null);
     setSweLocLoading(true);
     try {
       const res = await fetch(`${FORGE_URL}/api/swebench-localize?limit=4`, {
         method: "POST",
         headers: apiHeaders()
-      }).then((r) => r.json());
-      setSweLocRows(res.summaries || []);
+      });
+      if (!res.ok) throw new Error(`Localization benchmark failed: HTTP ${res.status}`);
+      const data = await res.json();
+      setSweLocRows(data.summaries || []);
+    } catch (err) {
+      setUiError(String(err));
     } finally {
       setSweLocLoading(false);
     }
@@ -344,31 +414,92 @@ export default function App() {
 
   const decideHitl = async (approved: boolean) => {
     if (!pendingHitl) return;
-    await fetch(`${FORGE_URL}/api/approvals/${pendingHitl.request_id}`, {
-      method: "POST",
-      headers: apiHeaders({ "Content-Type": "application/json" }),
-      body: JSON.stringify({ approved, reviewer: "console-ui", comment: approved ? "Approved" : "Rejected" })
-    });
+    setUiError(null);
+    try {
+      const res = await fetch(`${FORGE_URL}/api/approvals/${pendingHitl.request_id}`, {
+        method: "POST",
+        headers: apiHeaders({ "Content-Type": "application/json" }),
+        body: JSON.stringify({ approved, reviewer: "console-ui", comment: approved ? "Approved" : "Rejected" })
+      });
+      if (!res.ok) throw new Error(`Approval submission failed: HTTP ${res.status}`);
+      setPendingHitl(null);
+    } catch (err) {
+      setUiError(String(err));
+    }
   };
 
   const executeRagQuery = async () => {
+    setUiError(null);
+    setRagLoading(true);
     setCragMeta("");
     setRagStages([]);
-    if (useCrag) {
-      const data = await fetch(`${RAG_URL}/api/crag`, {
-        method: "POST",
-        headers: apiHeaders({ "Content-Type": "application/json" }),
-        body: JSON.stringify({ query: ragQuery, top_k: 5 })
-      }).then((r) => r.json());
-      setRagResult(data.response);
-      setCragMeta(
-        `CRAG sub_queries=${data.sub_queries?.length || 1} | rewrites=${data.corrective_rewrites?.length || 0} | dropped_noise=${data.dropped_noise_ids?.length || 0} | web_fallback=${data.needs_web_fallback}`
-      );
-      return;
-    }
+    try {
+      if (useCrag) {
+        const res = await fetch(`${RAG_URL}/api/crag`, {
+          method: "POST",
+          headers: apiHeaders({ "Content-Type": "application/json" }),
+          body: JSON.stringify({ query: ragQuery, top_k: 5 })
+        });
+        if (!res.ok) throw new Error(`CRAG failed: HTTP ${res.status}`);
+        const data = await res.json();
+        setRagResult(data.response);
+        setCragMeta(
+          `CRAG sub_queries=${data.sub_queries?.length || 1} | rewrites=${data.corrective_rewrites?.length || 0} | dropped_noise=${data.dropped_noise_ids?.length || 0} | web_fallback=${data.needs_web_fallback}`
+        );
+        return;
+      }
 
-    if (useSseStream) {
-      const res = await fetch(`${RAG_URL}/api/query/stream`, {
+      if (useSseStream) {
+        const res = await fetch(`${RAG_URL}/api/query/stream`, {
+          method: "POST",
+          headers: apiHeaders({ "Content-Type": "application/json" }),
+          body: JSON.stringify({
+            query: ragQuery,
+            strategy: ragStrategy,
+            top_k: 5,
+            use_local_llm: useLocalLlm
+          })
+        });
+        if (!res.ok) throw new Error(`RAG SSE stream failed: HTTP ${res.status}`);
+        const reader = res.body?.getReader();
+        if (!reader) return;
+        const decoder = new TextDecoder();
+        let buf = "";
+        const processBlock = (block: string) => {
+          const dataLine = block.split("\n").find((l) => l.startsWith("data:"));
+          if (!dataLine) return;
+          try {
+            const evt = JSON.parse(dataLine.slice(5).trim());
+            if (evt.stage === "complete" && evt.response) {
+              setRagResult(evt.response);
+            } else if (evt.stage) {
+              setRagStages((prev) =>
+                prev.some((s) => s.startsWith(`[${evt.stage}]`))
+                  ? prev
+                  : [...prev, `[${evt.stage}] ${evt.detail}`]
+              );
+            }
+          } catch {
+            // ignore malformed partial frame
+          }
+        };
+        while (true) {
+          const { value, done } = await reader.read();
+          if (done) {
+            if (buf.trim()) processBlock(buf);
+            break;
+          }
+          buf += decoder.decode(value, { stream: true }).replace(/\r\n/g, "\n");
+          const frames = buf.split("\n\n");
+          buf = frames.pop() || "";
+          for (const frame of frames) {
+            processBlock(frame);
+          }
+        }
+        return;
+      }
+
+      const res = await fetch(`${RAG_URL}/api/query`, {
         method: "POST",
         headers: apiHeaders({ "Content-Type": "application/json" }),
         body: JSON.stringify({
@@ -378,65 +509,29 @@ export default function App() {
           use_local_llm: useLocalLlm
         })
       });
-      const reader = res.body?.getReader();
-      if (!reader) return;
-      const decoder = new TextDecoder();
-      let buf = "";
-      const processBlock = (block: string) => {
-        const dataLine = block.split("\n").find((l) => l.startsWith("data:"));
-        if (!dataLine) return;
-        try {
-          const evt = JSON.parse(dataLine.slice(5).trim());
-          if (evt.stage === "complete" && evt.response) {
-            setRagResult(evt.response);
-          } else if (evt.stage) {
-            setRagStages((prev) =>
-              prev.some((s) => s.startsWith(`[${evt.stage}]`))
-                ? prev
-                : [...prev, `[${evt.stage}] ${evt.detail}`]
-            );
-          }
-        } catch {
-          // ignore malformed partial frame
-        }
-      };
-      while (true) {
-        const { value, done } = await reader.read();
-        if (done) {
-          if (buf.trim()) processBlock(buf);
-          break;
-        }
-        buf += decoder.decode(value, { stream: true }).replace(/\r\n/g, "\n");
-        const frames = buf.split("\n\n");
-        buf = frames.pop() || "";
-        for (const frame of frames) {
-          processBlock(frame);
-        }
-      }
-      return;
+      if (!res.ok) throw new Error(`RAG query failed: HTTP ${res.status}`);
+      const data = await res.json();
+      setRagResult(data);
+    } catch (err) {
+      setUiError(String(err));
+    } finally {
+      setRagLoading(false);
     }
-
-    const data = await fetch(`${RAG_URL}/api/query`, {
-      method: "POST",
-      headers: apiHeaders({ "Content-Type": "application/json" }),
-      body: JSON.stringify({
-        query: ragQuery,
-        strategy: ragStrategy,
-        top_k: 5,
-        use_local_llm: useLocalLlm
-      })
-    }).then((r) => r.json());
-    setRagResult(data);
   };
 
   const runSciFactEval = async () => {
+    setUiError(null);
     setScifactLoading(true);
     try {
       const res = await fetch(`${RAG_URL}/api/scifact-bench?corpus_limit=250&query_limit=15`, {
         method: "POST",
         headers: apiHeaders()
-      }).then((r) => r.json());
-      setScifactArms(res.arms || []);
+      });
+      if (!res.ok) throw new Error(`SciFact eval failed: HTTP ${res.status}`);
+      const data = await res.json();
+      setScifactArms(data.arms || []);
+    } catch (err) {
+      setUiError(String(err));
     } finally {
       setScifactLoading(false);
     }
@@ -444,29 +539,55 @@ export default function App() {
 
   const handleFileUpload = async (file: File | null) => {
     if (!file) return;
+    setUiError(null);
     const form = new FormData();
     form.append("file", file);
-    const res = await fetch(`${RAG_URL}/api/ingest/upload`, {
-      method: "POST",
-      headers: apiHeaders(),
-      body: form
-    });
-    const data = await res.json();
-    setUploadStatus(`Ingested ${data.filename}: +${data.ingested_docs} doc(s), total chunks=${data.total_chunks}`);
+    try {
+      const res = await fetch(`${RAG_URL}/api/ingest/upload`, {
+        method: "POST",
+        headers: apiHeaders(),
+        body: form
+      });
+      if (!res.ok) throw new Error(`Upload failed: HTTP ${res.status}`);
+      const data = await res.json();
+      setUploadStatus(`Ingested ${data.filename}: +${data.ingested_docs} doc(s), total chunks=${data.total_chunks}`);
+    } catch (err) {
+      setUiError(String(err));
+    }
   };
 
   const generateLora = async () => {
-    const res = await fetch(`${LORA_URL}/api/generate`, {
-      method: "POST",
-      headers: apiHeaders({ "Content-Type": "application/json" }),
-      body: JSON.stringify({ prompt: loraPrompt, use_cache: useKvCache })
-    }).then((r) => r.json());
-    setLoraOutput(`${res.output}\n\n[ttft=${res.ttft_ms}ms | speed=${res.tokens_per_sec} tok/s | kv_cache=${res.use_cache}]`);
+    setUiError(null);
+    setLoraLoading(true);
+    try {
+      const res = await fetch(`${LORA_URL}/api/generate`, {
+        method: "POST",
+        headers: apiHeaders({ "Content-Type": "application/json" }),
+        body: JSON.stringify({ prompt: loraPrompt, use_cache: useKvCache })
+      });
+      if (!res.ok) throw new Error(`Generation failed: HTTP ${res.status}`);
+      const data = await res.json();
+      setLoraOutput(`${data.output}\n\n[ttft=${data.ttft_ms}ms | speed=${data.tokens_per_sec} tok/s | kv_cache=${data.use_cache}]`);
+    } catch (err) {
+      setUiError(String(err));
+    } finally {
+      setLoraLoading(false);
+    }
   };
 
   const runInternalsBench = async () => {
-    const res = await fetch(`${LORA_URL}/api/internals-bench`, { headers: apiHeaders() }).then((r) => r.json());
-    setInternalsBench(res);
+    setUiError(null);
+    setInternalsLoading(true);
+    try {
+      const res = await fetch(`${LORA_URL}/api/internals-bench`, { headers: apiHeaders() });
+      if (!res.ok) throw new Error(`Internals bench failed: HTTP ${res.status}`);
+      const data = await res.json();
+      setInternalsBench(data);
+    } catch (err) {
+      setUiError(String(err));
+    } finally {
+      setInternalsLoading(false);
+    }
   };
 
   const maxSpanMs = Math.max(1, ...spans.map((s) => s.duration_ms || 0));
@@ -501,6 +622,18 @@ export default function App() {
       </header>
 
       <main className="container">
+        {uiError && (
+          <div className="error-banner" role="alert">
+            <span>{uiError}</span>
+            <button
+              className="btn sec"
+              style={{ marginTop: 0, padding: "4px 10px" }}
+              onClick={() => setUiError(null)}
+            >
+              Dismiss
+            </button>
+          </div>
+        )}
         <div className="status-bar">
           <span className={`pill ${health.forge ? "online" : ""}`}>
             forge-agent (:8000): {health.forge ? "ONLINE" : "OFFLINE"}
@@ -572,11 +705,11 @@ export default function App() {
                   />
                   Require HITL Patch Approval
                 </label>
-                <button className="btn" onClick={launchAgentRun} disabled={!health.forge}>
-                  Run Pipeline
+                <button className="btn" onClick={launchAgentRun} disabled={!health.forge || runLoading}>
+                  {runLoading ? "Running Pipeline..." : "Run Pipeline"}
                 </button>
-                <button className="btn sec" onClick={loadSweBenchLite} disabled={!health.forge}>
-                  Fetch SWE-bench Lite
+                <button className="btn sec" onClick={loadSweBenchLite} disabled={!health.forge || sweTasksLoading}>
+                  {sweTasksLoading ? "Fetching SWE-bench..." : "Fetch SWE-bench Lite"}
                 </button>
                 <button className="btn sec" onClick={runSweBenchLocalization} disabled={!health.forge || sweLocLoading}>
                   {sweLocLoading ? "Cloning & Benchmarking..." : "Run Cloned Repo Localization"}
@@ -594,9 +727,9 @@ export default function App() {
               )}
 
               <div className="card">
-                <h3>Recent Runs</h3>
+                <h3>Recent Runs (Click to Inspect)</h3>
                 {runs.map((r) => (
-                  <div key={r.run_id} style={{ padding: "6px 0", borderBottom: "1px solid var(--border)", fontSize: 12 }}>
+                  <div key={r.run_id} className="run-item" onClick={() => inspectRun(r.run_id)}>
                     <strong style={{ color: r.resolved ? "var(--ok)" : "var(--err)" }}>
                       {r.resolved ? "PASS" : "FAIL"}
                     </strong>{" "}
@@ -719,8 +852,8 @@ export default function App() {
                   <input type="checkbox" style={{ width: "auto" }} checked={useCrag} onChange={(e) => setUseCrag(e.target.checked)} />
                   Enable Corrective RAG (CRAG) Multi-Hop Agent
                 </label>
-                <button className="btn" onClick={executeRagQuery} disabled={!health.rag}>
-                  Execute Search
+                <button className="btn" onClick={executeRagQuery} disabled={!health.rag || ragLoading}>
+                  {ragLoading ? "Searching..." : "Execute Search"}
                 </button>
                 <button className="btn sec" onClick={runSciFactEval} disabled={!health.rag || scifactLoading}>
                   {scifactLoading ? "Running SciFact..." : "Run BeIR/SciFact Eval"}
@@ -829,11 +962,11 @@ export default function App() {
                   />
                   Incremental KV-Cache Enabled
                 </label>
-                <button className="btn" onClick={generateLora} disabled={!health.lora}>
-                  Generate Tokens
+                <button className="btn" onClick={generateLora} disabled={!health.lora || loraLoading}>
+                  {loraLoading ? "Generating..." : "Generate Tokens"}
                 </button>
-                <button className="btn sec" onClick={runInternalsBench} disabled={!health.lora}>
-                  Benchmark FlashAttn &amp; Batching
+                <button className="btn sec" onClick={runInternalsBench} disabled={!health.lora || internalsLoading}>
+                  {internalsLoading ? "Benchmarking..." : "Benchmark FlashAttn & Batching"}
                 </button>
                 <pre style={{ marginTop: 12 }}>{loraOutput || "(output appears here)"}</pre>
               </div>

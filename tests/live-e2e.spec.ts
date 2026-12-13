@@ -1,6 +1,6 @@
 import { test, expect } from "@playwright/test";
 
-test("control plane UI renders all 3 tabs cleanly without console errors", async ({ page }) => {
+test("control plane UI renders all 5 tabs cleanly without console errors", async ({ page }) => {
   const errors: string[] = [];
   page.on("pageerror", (e) => errors.push(String(e)));
 
@@ -16,5 +16,9 @@ test("control plane UI renders all 3 tabs cleanly without console errors", async
 
   await page.getByRole("button", { name: /4\. Prometheus/ }).click();
   await expect(page.getByText("Raw Prometheus / OpenMetrics Exposition")).toBeVisible();
+
+  await page.getByRole("button", { name: /5\. Research/ }).click();
+  await expect(page.getByText(/Closed-Loop Data Flywheel/)).toBeVisible();
+  await expect(page.getByText(/Contrastive BGE nDCG@10/)).toBeVisible();
   expect(errors).toEqual([]);
 });

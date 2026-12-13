@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
+import { ResearchTab } from "./ResearchTab";
 
-type TabId = "agents" | "rag" | "llm" | "telemetry";
+type TabId = "agents" | "rag" | "llm" | "telemetry" | "research";
 
 const FORGE_URL = import.meta.env.VITE_FORGE_URL || "/proxy/forge";
 const RAG_URL = import.meta.env.VITE_RAG_URL || "/proxy/rag";
@@ -615,6 +616,12 @@ export default function App() {
           >
             4. Prometheus &amp; MLOps
           </button>
+          <button
+            className={`tab ${tab === "research" ? "active" : ""}`}
+            onClick={() => setTab("research")}
+          >
+            5. Research &amp; Scaling Laws
+          </button>
         </div>
       </header>
 
@@ -1061,6 +1068,10 @@ export default function App() {
               <pre>{promStats.map((s) => `### ${s.name}\n${s.raw || "(offline)"}`).join("\n")}</pre>
             </div>
           </div>
+        )}
+
+        {tab === "research" && (
+          <ResearchTab forgeUrl={FORGE_URL} ragUrl={RAG_URL} loraUrl={LORA_URL} />
         )}
       </main>
     </>

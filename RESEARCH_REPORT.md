@@ -59,6 +59,12 @@ At `N=8` full-module JSON targets (`{"file": ..., "patched_code": "..."}`), `460
 
 Under genuine stochastic sampling on cached **`SmolLM2-135M-Instruct`** (`temperature=0.75`, `N=4` samples × `4` tasks = `16` rollouts): `neural_format_valid_rate = 6.25%` (`1/16`), `neural_ast_valid_rate = 0.0%`, unbiased **`pass@1 = 0.0%` (`216.2` tok)**, **`pass@2 = 0.0%` (`432.5` tok)**, **`pass@4 = 0.0%` (`865.0` tok)**.
 
+### 2.1b Live Frontier Model Evaluation (`gemini-3.5-flash-lite`, 12 Tasks × 3 Seeds = 36 Runs)
+
+Using real multi-turn tool calling (`Single-Agent ReAct + Hybrid RRF`, `max_steps=6`, `temp=0.2`, preserving Gemini `thought_signature`) via Google AI Studio free tier (`$0.00` bill):
+- **3-Seed Pass@1:** **`28/36` (`77.8%`)** — Seed 42: `9/12` (`75.0%`), Seed 43: `10/12` (`83.3%`), Seed 44: `9/12` (`75.0%`)
+- **Efficiency & Errors:** `7,133.6` mean tokens, `$0.000851` modeled cost/task, `25,537.14 ms` p50 latency, `test_failure: 8/36 (22.2%)`, `provider_error: 0`, `syntax_error: 0` (`task_08_currency_ledger` & `task_11_chunk_splitter` `0/3`; `8/12` tasks `3/3`).
+
 ### 2.2 Zero-Execution Learned Patch Verifier (`forge verifier-eval`)
 
 Trains a `StandardScaler` + `LogisticRegression` binary ranker on 10 static zero-execution features (`ast.parse`, diff sizes, issue identifier overlap, AST complexity delta, `inspect_patch_safety` risk, defensive guard tokens) strictly partitioned by task ID (`48` candidates from `task_01..task_08` vs `24` unseen candidates from `task_09..task_12`):

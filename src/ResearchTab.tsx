@@ -80,6 +80,7 @@ const RECORDED_SNAPSHOT: ResearchSnapshot = {
   scalingCurve: [
     { arm_name: "Single-Agent ReAct (k=1)", rollout_budget: 1, pass_rate: 0.5833, mean_tokens: 3054.3, p50_latency_ms: 4339.35 },
     { arm_name: "Multi-Agent Pipeline (k=1)", rollout_budget: 1, pass_rate: 1.0, mean_tokens: 3376.0, p50_latency_ms: 7891.02 },
+    { arm_name: "Live Gemini 3.5 Flash Lite (3 seeds)", rollout_budget: 1, pass_rate: 0.7778, mean_tokens: 7133.6, p50_latency_ms: 25537.14 },
     { arm_name: "Best-of-N Swarm (N=3)", rollout_budget: 3, pass_rate: 1.0, mean_tokens: 9525.8, p50_latency_ms: 10261.72 },
     { arm_name: "MCTS UCB1 Tree Search (R=4)", rollout_budget: 4, pass_rate: 1.0, mean_tokens: 3375.5, p50_latency_ms: 10793.58 },
   ],

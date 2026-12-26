@@ -1,6 +1,8 @@
 # AI Systems Control Plane (`web-console`)
 
-Unified **React 19 + TypeScript + Vite** observatory frontend connecting to all three backend microservices (`forge-agent` on `:8000`, `rag-bench` on `:8001`, `lora-forge` on `:8002`) via server-side `/proxy/forge`, `/proxy/rag`, and `/proxy/lora` proxies in [`vite.config.ts`](vite.config.ts) & [`nginx.conf`](nginx.conf) (no API keys in browser JS bundles; optional `BACKEND_API_KEY` / per-service `*_API_KEY` stays strictly server-side). Deployable on Vercel via [`vercel.json`](vercel.json):
+[![CI](https://github.com/varunvs7692/ai-systems-console/actions/workflows/ci.yml/badge.svg)](https://github.com/varunvs7692/ai-systems-console/actions/workflows/ci.yml)
+
+Unified **React 19 + TypeScript + Vite** observatory frontend (5 tabs total) connecting to all three backend microservices (`forge-agent` on `:8000`, `rag-bench` on `:8001`, `lora-forge` on `:8002`) via `/proxy/forge`, `/proxy/rag`, and `/proxy/lora` routes. No API keys are bundled in client JS. In local Vite dev/preview, [`vite.config.ts`](vite.config.ts) injects optional server-side `BACKEND_API_KEY` / per-service `*_API_KEY` bearer headers; [`nginx.conf`](nginx.conf) adds security headers and SSE proxy settings **without** statically injecting upstream bearer tokens, and [`vercel.json`](vercel.json) defines only a static SPA fallback rewrite (no `/proxy/*` routes or auth injection).
 
 ![Forge Agent OTel Waterfall & Syntax Diff Console](docs/screenshots/tab_agents.png)
 
@@ -10,7 +12,9 @@ Unified **React 19 + TypeScript + Vite** observatory frontend connecting to all 
 - **4. Prometheus & MLOps Telemetry Tab:** Scrapes real `/metrics` OpenMetrics exposition from all three microservices (`http_requests_total`, latency histograms, `pii_redactions_total`, `401` auth & `429` rate-limit blocks).
 - **5. Research & Scaling Laws Tab ([`ResearchTab.tsx`](src/ResearchTab.tsx)):** Pulls `/api/research/summary` across `forge-agent`, `rag-bench`, and `lora-forge` (falling back cleanly to the v2 recorded empirical suite) with inline SVG visualizations for the **2-Stage Diff-Hunk Flywheel (`Base -> SFT -> Execution-DPO`)**, **Live `gemini-3.5-flash-lite` Single vs Multi-Agent lift (`75.0% -> 100.0%`)**, **1,000-Resample Paired Bootstrap 95% CIs (`SciFact 5,183 × 300`, `Live Gemini HyDE`)**, **Pretraining Power-Law $L(C)$ (`α=-0.8255, R²=0.8749`)**, and **`FP32 / INT8 / 4-bit NF4` Precision Pareto**. See [`RESEARCH_REPORT.md`](RESEARCH_REPORT.md).
 
-### Live Browser Screenshots Across All 4 Observatory Tabs
+### Live Browser Screenshots (Tabs 2–4; Tab 1 Above, 5 Tabs Total)
+
+*Note: Tab 5 (`Research & Scaling Laws`) has no static screenshot yet; it renders live `/api/research/summary` data or falls back to the recorded v2 empirical snapshot when backends are offline.*
 
 | Contextual RAG + Faithfulness | LoRA + FlashAttention-2 + Batching | Prometheus `/metrics` & MLOps |
 |---|---|---|
@@ -27,8 +31,8 @@ Unified **React 19 + TypeScript + Vite** observatory frontend connecting to all 
 
 ```bash
 npm install
-npm run build      # Verified: tsc -b && vite build (29 modules)
-npm run test:e2e   # Verified: Playwright Edge/Chromium UI test across all 4 tabs
+npm run build      # Verified: tsc -b && vite build (30 modules)
+npm run test:e2e   # Playwright Edge/Chromium UI test covering all 5 tabs
 npm run dev        # Serves UI on http://127.0.0.1:3000
 ```
 
@@ -36,4 +40,5 @@ npm run dev        # Serves UI on http://127.0.0.1:3000
 
 | What Is Proven (Verified Locally) | What Is NOT Proven Here |
 |---|---|
-| Live React UI, SSE streaming traces, HITL approvals, error states, Research Observatory metrics, and `/metrics` OpenMetrics scraping across all 5 tabs (`npm run test:e2e` passing with `0` console errors) with server-side proxy auth isolation. | Multi-replica Kubernetes HPA autoscaling, live Docker Compose Prometheus/Grafana containers, or hosted Vercel/Render cloud deploys (`Docker Desktop` daemon was offline on this host; validated config via `docker compose config --quiet`). |
+| Live React UI, SSE streaming traces, HITL approvals, error states, Research Observatory metrics (with recorded v2 fallback when backends are offline), and `/metrics` OpenMetrics scraping across all 5 tabs (no `VITE_API_KEY` or hardcoded secrets in `src/`). | Upstream bearer-token injection in [`nginx.conf`](nginx.conf) (static proxy only — requires private network isolation or startup `envsubst`/secret templating) or [`vercel.json`](vercel.json) (SPA rewrite only, no `/proxy/*` routes). |
+| TypeScript typecheck (`npx tsc --noEmit`), Vite production build (`npm run build`), and `nginx.conf` security headers (`nosniff`, `DENY`, `Referrer-Policy`, `Permissions-Policy`, `server_tokens off`). | Multi-replica Kubernetes HPA autoscaling, live Docker Compose Prometheus/Grafana containers, or hosted Vercel/Render cloud deploys (`Docker Desktop` daemon was offline on this host). |

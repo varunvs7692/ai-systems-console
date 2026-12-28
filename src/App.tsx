@@ -145,17 +145,44 @@ interface ServicePromStats {
   rateLimited: number;
 }
 
-function sumPromMetric(raw: string, prefix: string): number {
+export function sumPromMetric(raw: string, prefix: string): number {
+  if (!prefix) return 0;
   let sum = 0;
-  for (const line of raw.split("\n")) {
-    if (!line || line.startsWith("#")) continue;
-    if (line.startsWith(prefix)) {
-      const next = line[prefix.length];
-      if (next !== "{" && next !== " " && next !== "\t") continue;
-      const parts = line.trim().split(/\s+/);
-      const val = Number(parts[parts.length - 1]);
-      if (Number.isFinite(val)) sum += val;
+  for (const rawLine of raw.split("\n")) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith("#") || !line.startsWith(prefix)) continue;
+    let idx = prefix.length;
+    const next = line[idx];
+    if (next === "{") {
+      // Advance past label selector, respecting quoted strings and escape sequences.
+      let inQuote = false;
+      idx += 1;
+      while (idx < line.length) {
+        const ch = line[idx];
+        if (inQuote) {
+          if (ch === "\\") {
+            idx += 2;
+            continue;
+          }
+          if (ch === '"') inQuote = false;
+        } else if (ch === '"') {
+          inQuote = true;
+        } else if (ch === "}") {
+          idx += 1;
+          break;
+        }
+        idx += 1;
+      }
+      if (inQuote || line[idx - 1] !== "}") continue;
+    } else if (next !== " " && next !== "\t") {
+      continue;
     }
+    const rest = line.slice(idx).trim();
+    if (!rest) continue;
+    // First whitespace-delimited token after metric/labels is the sample value (ignoring optional timestamp).
+    const valToken = rest.split(/\s+/)[0];
+    const val = Number(valToken);
+    if (Number.isFinite(val)) sum += val;
   }
   return Math.round(sum);
 }

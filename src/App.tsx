@@ -150,9 +150,11 @@ function sumPromMetric(raw: string, prefix: string): number {
   for (const line of raw.split("\n")) {
     if (!line || line.startsWith("#")) continue;
     if (line.startsWith(prefix)) {
+      const next = line[prefix.length];
+      if (next !== "{" && next !== " " && next !== "\t") continue;
       const parts = line.trim().split(/\s+/);
       const val = Number(parts[parts.length - 1]);
-      if (!Number.isNaN(val)) sum += val;
+      if (Number.isFinite(val)) sum += val;
     }
   }
   return Math.round(sum);

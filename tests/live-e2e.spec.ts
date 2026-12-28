@@ -1,6 +1,6 @@
 import { test, expect } from "@playwright/test";
 
-test("control plane UI renders all 5 tabs cleanly without console errors", async ({ page }) => {
+test("control plane UI renders all 5 tabs cleanly offline without page errors", async ({ page }) => {
   const errors: string[] = [];
   page.on("pageerror", (e) => errors.push(String(e)));
 
@@ -21,4 +21,79 @@ test("control plane UI renders all 5 tabs cleanly without console errors", async
   await expect(page.getByText(/Closed-Loop Data Flywheel/)).toBeVisible();
   await expect(page.getByText(/Contrastive BGE nDCG@10/)).toBeVisible();
   expect(errors).toEqual([]);
+});
+
+test("control plane UI parses mocked backends across all tabs with zero console or page errors", async ({
+  page,
+}) => {
+  const pageErrors: string[] = [];
+  const consoleErrors: string[] = [];
+  page.on("pageerror", (e) => pageErrors.push(String(e)));
+  page.on("console", (msg) => {
+    if (msg.type() === "error") consoleErrors.push(msg.text());
+  });
+
+  await page.route("**/proxy/**", async (route) => {
+    const url = new URL(route.request().url());
+    const p = url.pathname;
+    if (p.endsWith("/health")) {
+      return route.fulfill({ json: { status: "ok" } });
+    }
+    if (p.endsWith("/metrics")) {
+      const sample = [
+        "# HELP http_requests_total Total HTTP requests",
+        "# TYPE http_requests_total counter",
+        'http_requests_total{method="GET",path="/api/\\"v1\\""} 14 1700000000000',
+        'security_auth_rejections_total{reason="bad}key"} 0',
+        "security_rate_limited_total 0",
+      ].join("\n");
+      return route.fulfill({ contentType: "text/plain", body: sample });
+    }
+    if (p.endsWith("/api/tasks")) {
+      return route.fulfill({
+        json: [{ task_id: "task_08_currency_ledger", title: "Currency ledger split", difficulty: "hard" }],
+      });
+    }
+    if (p.endsWith("/api/runs")) {
+      return route.fulfill({ json: [] });
+    }
+    if (p.endsWith("/api/approvals")) {
+      return route.fulfill({ json: [] });
+    }
+    if (p.endsWith("/api/polyglot-map")) {
+      return route.fulfill({
+        json: {
+          languages: ["python"],
+          files_indexed: 5,
+          cross_file_edges: 12,
+          top_pagerank: [{ path: "src/app.py", score: 0.42 }],
+        },
+      });
+    }
+    if (p.endsWith("/api/benchmark")) {
+      return route.fulfill({ json: { report: { arms: [] } } });
+    }
+    if (p.endsWith("/api/research/summary")) {
+      return route.fulfill({ json: {} });
+    }
+    return route.fulfill({ status: 404, json: { detail: `unmocked ${p}` } });
+  });
+
+  await page.goto("/");
+  await expect(page.getByText(/forge-agent \(:8000\): ONLINE/)).toBeVisible();
+  await expect(page.getByText(/rag-bench \(:8001\): ONLINE/)).toBeVisible();
+  await expect(page.getByText(/lora-forge \(:8002\): ONLINE/)).toBeVisible();
+  await expect(page.getByText("3 / 3 ONLINE")).toBeVisible();
+  await expect(page.getByText("12 edges", { exact: true })).toBeVisible();
+  // 14 requests per mocked service * 3 services = 42 (tests quoted-escape & optional timestamp parsing live in browser)
+  await expect(page.getByText("42", { exact: true })).toBeVisible();
+
+  await page.getByRole("button", { name: /4\. Prometheus/ }).click();
+  await expect(page.getByText("Raw Prometheus / OpenMetrics Exposition")).toBeVisible();
+
+  await page.getByRole("button", { name: /5\. Research/ }).click();
+  await expect(page.getByText(/Closed-Loop Data Flywheel/)).toBeVisible();
+
+  expect(pageErrors).toEqual([]);
+  expect(consoleErrors).toEqual([]);
 });

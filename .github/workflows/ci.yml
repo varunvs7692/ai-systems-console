@@ -57,7 +57,8 @@ jobs:
           uid="$(docker run --rm --entrypoint id ai-systems-console:ci -u)"
           echo "Container UID: $uid"
           test "$uid" != "0"
-          docker run --rm -e FORGE_API_KEY="dummy_test_key" --entrypoint sh ai-systems-console:ci -c \
+          docker run --rm --add-host forge-agent:127.0.0.1 --add-host rag-bench:127.0.0.1 --add-host lora-forge:127.0.0.1 \
+            -e FORGE_API_KEY="dummy_test_key" --entrypoint sh ai-systems-console:ci -c \
             '/docker-entrypoint.d/40-auth-headers.sh && grep -q "Bearer dummy_test_key" /etc/nginx/auth/forge.conf && nginx -t'
           if docker run --rm -e FORGE_API_KEY='bad";key' --entrypoint sh ai-systems-console:ci -c '/docker-entrypoint.d/40-auth-headers.sh'; then
             echo "Expected forbidden character API key to fail" >&2
@@ -67,7 +68,9 @@ jobs:
             echo "Expected newline API key to fail" >&2
             exit 1
           fi
-          docker run -d --name console-smoke -p 127.0.0.1:8080:8080 ai-systems-console:ci
+          docker run -d --name console-smoke \
+            --add-host forge-agent:127.0.0.1 --add-host rag-bench:127.0.0.1 --add-host lora-forge:127.0.0.1 \
+            -p 127.0.0.1:8080:8080 ai-systems-console:ci
           trap 'docker rm -f console-smoke >/dev/null 2>&1 || true' EXIT
           for i in $(seq 1 15); do
             if curl -fsS http://127.0.0.1:8080/healthz | grep -qx "ok"; then

@@ -15,7 +15,7 @@
       "title": "Average Request Latency (s)",
       "targets": [
         {
-          "expr": "rate(http_request_duration_seconds_sum[1m]) / clamp_min(rate(http_request_duration_seconds_count[1m]), 1)"
+          "expr": "rate(http_request_duration_seconds_sum[1m]) / (rate(http_request_duration_seconds_count[1m]) > 0)"
         }
       ]
     },

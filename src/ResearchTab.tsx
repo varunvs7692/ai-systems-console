@@ -1,4 +1,5 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
+import { safeParseJsonObject } from "./telemetry";
 
 interface ResearchTabProps {
   forgeUrl: string;
@@ -105,19 +106,23 @@ interface ResearchSnapshot {
   judgeCal: JudgeCal[];
   flywheelTrainCount: number;
   flywheelHeldoutCount: number;
+  flywheelDpoRollouts: number;
   flywheelBaseNll: number;
   flywheelSftNll: number;
   flywheelDpoNll: number;
   flywheelBasePpl: number;
   flywheelSftPpl: number;
   flywheelDpoPpl: number;
+  flywheelBaseJsonRate: number;
   flywheelSftJsonRate: number;
+  flywheelDpoJsonRate: number;
   flywheelSftFileMatch: number;
   flywheelSftAstValid: number;
   flywheelDpoMargin: number;
   flywheelDpoAcc: number;
   grpoSftReward: number;
   grpoSftJson: number;
+  grpoSftKl: number;
   grpoPureSparseReward: number;
   grpoPureDenseReward: number;
   grpoPureDenseKl: number;
@@ -132,7 +137,7 @@ interface ResearchSnapshot {
 }
 
 const RECORDED_SNAPSHOT: ResearchSnapshot = {
-  sourceLabel: "Recorded v2 Empirical Suite (CPU + Live Gemini-3.5-Flash-Lite)",
+  sourceLabel: "Recorded v2 Fallback Snapshot (CPU + Live Gemini-3.5-Flash-Lite)",
   scalingCurve: [
     {
       arm_name: "Live Gemini Single-Agent (3 seeds mean)",
@@ -334,19 +339,23 @@ const RECORDED_SNAPSHOT: ResearchSnapshot = {
   ],
   flywheelTrainCount: 8,
   flywheelHeldoutCount: 4,
+  flywheelDpoRollouts: 24,
   flywheelBaseNll: 0.6991,
   flywheelSftNll: 0.4769,
   flywheelDpoNll: 0.4649,
   flywheelBasePpl: 2.01,
   flywheelSftPpl: 1.61,
   flywheelDpoPpl: 1.59,
+  flywheelBaseJsonRate: 0.25,
   flywheelSftJsonRate: 0.5,
+  flywheelDpoJsonRate: 0.0,
   flywheelSftFileMatch: 0.5,
   flywheelSftAstValid: 0.25,
   flywheelDpoMargin: 1.2593,
   flywheelDpoAcc: 1.0,
   grpoSftReward: 0.9,
   grpoSftJson: 1.0,
+  grpoSftKl: 0.9169,
   grpoPureSparseReward: 0.0,
   grpoPureDenseReward: 0.1,
   grpoPureDenseKl: 0.0665,
@@ -448,89 +457,197 @@ function BootstrapForestSvg({ items }: { items: BootstrapComparison[] }) {
   );
 }
 
+function asObj(val: unknown): Record<string, unknown> | null {
+  return val && typeof val === "object" && !Array.isArray(val)
+    ? (val as Record<string, unknown>)
+    : null;
+}
+
+function asNum(val: unknown): number | undefined {
+  return typeof val === "number" && Number.isFinite(val) ? val : undefined;
+}
+
 export function ResearchTab({ forgeUrl, ragUrl, loraUrl }: ResearchTabProps) {
   const [data, setData] = useState<ResearchSnapshot>(RECORDED_SNAPSHOT);
   const [loading, setLoading] = useState(false);
 
-  async function refreshFromBackends() {
+  const refreshFromBackends = useCallback(async (signal?: AbortSignal) => {
     setLoading(true);
     try {
+      const fetchObj = (url: string) =>
+        fetch(url, { signal })
+          .then((r) => safeParseJsonObject(r))
+          .catch(() => null);
       const [fRes, rRes, lRes] = await Promise.all([
-        fetch(`${forgeUrl}/api/research/summary`).then((r) => (r.ok ? r.json() : null)).catch(() => null),
-        fetch(`${ragUrl}/api/research/summary`).then((r) => (r.ok ? r.json() : null)).catch(() => null),
-        fetch(`${loraUrl}/api/research/summary`).then((r) => (r.ok ? r.json() : null)).catch(() => null),
+        fetchObj(`${forgeUrl}/api/research/summary`),
+        fetchObj(`${ragUrl}/api/research/summary`),
+        fetchObj(`${loraUrl}/api/research/summary`),
       ]);
-      const anyLive = Boolean(fRes || rRes || lRes);
-      if (!anyLive) {
+      if (signal?.aborted) return;
+      const liveSources: string[] = [];
+      if (fRes && Object.keys(fRes).length > 0) liveSources.push("forge-agent");
+      if (rRes && Object.keys(rRes).length > 0) liveSources.push("rag-bench");
+      if (lRes && Object.keys(lRes).length > 0) liveSources.push("lora-forge");
+      if (liveSources.length === 0) {
         setData(RECORDED_SNAPSHOT);
         return;
       }
       setData((prev) => {
-        const ca = rRes?.contrastive_ablation;
-        const fd = lRes?.flywheel_dpo;
-        const sl = lRes?.scaling_law;
-        const pf = lRes?.precision_frontier;
-        const vAbl = fRes?.verifier_ablation;
+        const scaling = asObj(fRes?.scaling);
+        const verifier = asObj(fRes?.verifier);
+        const vAbl = asObj(fRes?.verifier_ablation);
+        const logreg = asObj(vAbl?.logreg);
+        const gbdt = asObj(vAbl?.gbdt);
+        const ca = asObj(rRes?.contrastive_ablation);
+        const zsSf = asObj(ca?.zero_shot_scifact);
+        const hnSf = asObj(ca?.hard_neg_scifact);
+        const rnSf = asObj(ca?.random_neg_scifact);
+        const fd = asObj(lRes?.flywheel_dpo);
+        const baseEval = asObj(fd?.base_eval);
+        const sftEval = asObj(fd?.sft_eval);
+        const dpoEval = asObj(fd?.dpo_eval);
+        const grpo = asObj(lRes?.grpo_ablation);
+        const grpoSft = asObj(grpo?.sft_assisted_grpo);
+        const grpoSparse = asObj(grpo?.pure_rl_sparse);
+        const grpoDense = asObj(grpo?.pure_rl_dense_shaped);
+        const sl = asObj(lRes?.scaling_law);
+        const pf = asObj(lRes?.precision_frontier);
+        const us = asObj(lRes?.unified_serving);
+        const nextBeirMulti =
+          Array.isArray(rRes?.beir_multi) && rRes.beir_multi.length
+            ? (rRes.beir_multi as BeirArm[])
+            : prev.beirMulti;
+        const mapBoot = (label: string, raw: unknown): BootstrapComparison | null => {
+          const obj = asObj(raw);
+          const meanDelta = asNum(obj?.mean_delta);
+          const ciLow = asNum(obj?.ci_95_low);
+          const ciHigh = asNum(obj?.ci_95_high);
+          const pValue = asNum(obj?.p_value);
+          if (
+            meanDelta === undefined ||
+            ciLow === undefined ||
+            ciHigh === undefined ||
+            pValue === undefined
+          ) {
+            return null;
+          }
+          return {
+            label,
+            meanDelta,
+            ciLow,
+            ciHigh,
+            pValue,
+            significant: Boolean(obj?.significant_p05),
+          };
+        };
+        const liveBoots = [
+          mapBoot("SciFact: Hard-Neg vs Zero-Shot BGE", ca?.hard_vs_zeroshot_scifact),
+          mapBoot("SciFact: Random-Neg vs Zero-Shot BGE", ca?.random_vs_zeroshot_scifact),
+          mapBoot("SciFact: BM25 Hard-Neg vs Random-Neg", ca?.hard_vs_random_scifact),
+        ].filter((x): x is BootstrapComparison => x !== null);
         return {
           ...prev,
-          sourceLabel: "Live Backend `/api/research/summary` + Verified Suite Telemetry",
-          scalingCurve: fRes?.scaling?.architecture_curve?.length
-            ? fRes.scaling.architecture_curve
-            : prev.scalingCurve,
+          sourceLabel: `Live Backend /api/research/summary (${liveSources.join(", ")}) — recorded fallback for omitted fields`,
+          scalingCurve:
+            Array.isArray(scaling?.architecture_curve) && scaling.architecture_curve.length
+              ? (scaling.architecture_curve as ScalingPoint[])
+              : prev.scalingCurve,
           verifierArms:
-            vAbl?.logreg && vAbl?.gbdt ? [vAbl.logreg, vAbl.gbdt] : prev.verifierArms,
-          verifierAuc: fRes?.verifier?.roc_auc ?? prev.verifierAuc,
-          verifierTop1: fRes?.verifier?.top1_selection_pass_rate ?? prev.verifierTop1,
-          verifierRandom: fRes?.verifier?.random_baseline_pass_rate ?? prev.verifierRandom,
-          scifactBeforeNdcg: ca?.zero_shot_scifact?.ndcg_at_10 ?? prev.scifactBeforeNdcg,
-          scifactAfterNdcg: ca?.hard_neg_scifact?.ndcg_at_10 ?? prev.scifactAfterNdcg,
-          scifactRandomNdcg: ca?.random_neg_scifact?.ndcg_at_10 ?? prev.scifactRandomNdcg,
+            logreg && gbdt ? ([logreg, gbdt] as unknown as VerifierArm[]) : prev.verifierArms,
+          verifierAuc: asNum(verifier?.roc_auc) ?? prev.verifierAuc,
+          verifierTop1: asNum(verifier?.top1_selection_pass_rate) ?? prev.verifierTop1,
+          verifierRandom: asNum(verifier?.random_baseline_pass_rate) ?? prev.verifierRandom,
+          scifactBeforeNdcg: asNum(zsSf?.ndcg_at_10) ?? prev.scifactBeforeNdcg,
+          scifactAfterNdcg: asNum(hnSf?.ndcg_at_10) ?? prev.scifactAfterNdcg,
+          scifactRandomNdcg: asNum(rnSf?.ndcg_at_10) ?? prev.scifactRandomNdcg,
+          scifactBeforeMrr: asNum(zsSf?.mrr_at_10) ?? prev.scifactBeforeMrr,
+          scifactAfterMrr: asNum(hnSf?.mrr_at_10) ?? prev.scifactAfterMrr,
+          bootstrapComparisons: liveBoots.length
+            ? [...liveBoots, ...prev.bootstrapComparisons.filter((b) => b.label.includes("HyDE"))]
+            : prev.bootstrapComparisons,
+          beirMulti: nextBeirMulti,
           judgeCal:
             Array.isArray(rRes?.judge_calibration) && rRes.judge_calibration.length
-              ? rRes.judge_calibration
+              ? (rRes.judge_calibration as JudgeCal[])
               : prev.judgeCal,
-          flywheelBaseNll: fd?.base_eval?.mean_nll ?? prev.flywheelBaseNll,
-          flywheelSftNll: fd?.sft_eval?.mean_nll ?? prev.flywheelSftNll,
-          flywheelDpoNll: fd?.dpo_eval?.mean_nll ?? prev.flywheelDpoNll,
-          flywheelBasePpl: fd?.base_eval?.perplexity ?? prev.flywheelBasePpl,
-          flywheelSftPpl: fd?.sft_eval?.perplexity ?? prev.flywheelSftPpl,
-          flywheelDpoPpl: fd?.dpo_eval?.perplexity ?? prev.flywheelDpoPpl,
-          flywheelSftJsonRate: fd?.sft_eval?.json_valid_rate ?? prev.flywheelSftJsonRate,
-          flywheelSftFileMatch: fd?.sft_eval?.file_match_rate ?? prev.flywheelSftFileMatch,
-          flywheelSftAstValid: fd?.sft_eval?.ast_valid_rate ?? prev.flywheelSftAstValid,
-          flywheelDpoMargin: fd?.dpo_reward_margin ?? prev.flywheelDpoMargin,
-          flywheelDpoAcc: fd?.dpo_preference_acc ?? prev.flywheelDpoAcc,
-          grpoSftReward: lRes?.grpo_ablation?.sft_assisted_grpo?.final_reward ?? prev.grpoSftReward,
-          grpoSftJson:
-            lRes?.grpo_ablation?.sft_assisted_grpo?.final_valid_json_rate ?? prev.grpoSftJson,
-          grpoPureSparseReward:
-            lRes?.grpo_ablation?.pure_rl_sparse?.final_reward ?? prev.grpoPureSparseReward,
-          grpoPureDenseReward:
-            lRes?.grpo_ablation?.pure_rl_dense_shaped?.final_reward ?? prev.grpoPureDenseReward,
-          grpoPureDenseKl: lRes?.grpo_ablation?.pure_rl_dense_shaped?.mean_kl ?? prev.grpoPureDenseKl,
-          pretrainAlpha: sl?.power_law_exponent_alpha ?? prev.pretrainAlpha,
-          pretrainR2: sl?.log_log_r2 ?? prev.pretrainR2,
-          pretrainPoints: Array.isArray(sl?.points) && sl.points.length ? sl.points : prev.pretrainPoints,
-          precisionPoints: Array.isArray(pf?.points) && pf.points.length ? pf.points : prev.precisionPoints,
-          gqaKvReduction: lRes?.unified_serving?.kv_head_reduction_x ?? prev.gqaKvReduction,
-          pagedSavingsX: lRes?.unified_serving?.paged_memory_savings_x ?? prev.pagedSavingsX,
-          unifiedTps: lRes?.unified_serving?.continuous_tokens_per_sec ?? prev.unifiedTps,
+          flywheelTrainCount: asNum(fd?.train_tasks) ?? prev.flywheelTrainCount,
+          flywheelHeldoutCount: asNum(fd?.heldout_tasks) ?? prev.flywheelHeldoutCount,
+          flywheelDpoRollouts: asNum(fd?.dpo_execution_rollouts) ?? prev.flywheelDpoRollouts,
+          flywheelBaseNll: asNum(baseEval?.mean_nll) ?? prev.flywheelBaseNll,
+          flywheelSftNll: asNum(sftEval?.mean_nll) ?? prev.flywheelSftNll,
+          flywheelDpoNll: asNum(dpoEval?.mean_nll) ?? prev.flywheelDpoNll,
+          flywheelBasePpl: asNum(baseEval?.perplexity) ?? prev.flywheelBasePpl,
+          flywheelSftPpl: asNum(sftEval?.perplexity) ?? prev.flywheelSftPpl,
+          flywheelDpoPpl: asNum(dpoEval?.perplexity) ?? prev.flywheelDpoPpl,
+          flywheelBaseJsonRate: asNum(baseEval?.json_valid_rate) ?? prev.flywheelBaseJsonRate,
+          flywheelSftJsonRate: asNum(sftEval?.json_valid_rate) ?? prev.flywheelSftJsonRate,
+          flywheelDpoJsonRate: asNum(dpoEval?.json_valid_rate) ?? prev.flywheelDpoJsonRate,
+          flywheelSftFileMatch: asNum(sftEval?.file_match_rate) ?? prev.flywheelSftFileMatch,
+          flywheelSftAstValid: asNum(sftEval?.ast_valid_rate) ?? prev.flywheelSftAstValid,
+          flywheelDpoMargin: asNum(fd?.dpo_reward_margin) ?? prev.flywheelDpoMargin,
+          flywheelDpoAcc: asNum(fd?.dpo_preference_acc) ?? prev.flywheelDpoAcc,
+          grpoSftReward: asNum(grpoSft?.final_reward) ?? prev.grpoSftReward,
+          grpoSftJson: asNum(grpoSft?.final_valid_json_rate) ?? prev.grpoSftJson,
+          grpoSftKl: asNum(grpoSft?.mean_kl) ?? prev.grpoSftKl,
+          grpoPureSparseReward: asNum(grpoSparse?.final_reward) ?? prev.grpoPureSparseReward,
+          grpoPureDenseReward: asNum(grpoDense?.final_reward) ?? prev.grpoPureDenseReward,
+          grpoPureDenseKl: asNum(grpoDense?.mean_kl) ?? prev.grpoPureDenseKl,
+          pretrainAlpha: asNum(sl?.power_law_exponent_alpha) ?? prev.pretrainAlpha,
+          pretrainR2: asNum(sl?.log_log_r2) ?? prev.pretrainR2,
+          pretrainPoints:
+            Array.isArray(sl?.points) && sl.points.length
+              ? (sl.points as PretrainPoint[])
+              : prev.pretrainPoints,
+          precisionPoints:
+            Array.isArray(pf?.points) && pf.points.length
+              ? (pf.points as PrecisionPoint[])
+              : prev.precisionPoints,
+          gqaKvReduction: asNum(us?.kv_head_reduction_x) ?? prev.gqaKvReduction,
+          pagedSavingsX: asNum(us?.paged_memory_savings_x) ?? prev.pagedSavingsX,
+          unifiedTps: asNum(us?.continuous_tokens_per_sec) ?? prev.unifiedTps,
         };
       });
     } finally {
-      setLoading(false);
+      if (!signal?.aborted) setLoading(false);
     }
-  }
+  }, [forgeUrl, ragUrl, loraUrl]);
 
   useEffect(() => {
-    void refreshFromBackends();
-  }, []);
+    const controller = new AbortController();
+    void refreshFromBackends(controller.signal);
+    return () => controller.abort();
+  }, [refreshFromBackends]);
+
+  const multiVsSinglePp = (data.liveGeminiMultiSeed42Pass - data.liveGeminiSingleSeed42Pass) * 100;
+  const scifactRow = data.beirMulti.find((row) => row.dataset.toLowerCase().includes("scifact"));
+  const hardNegBoot = data.bootstrapComparisons.find((b) =>
+    b.label.toLowerCase().includes("hard-neg vs zero-shot")
+  );
+  const hydeBoot = data.bootstrapComparisons.find((b) =>
+    b.label.toLowerCase().includes("hyde dense vs bge dense")
+  );
+  const gbdtArm = data.verifierArms.find((v) => v.model_kind === "gbdt");
+  const logregArm = data.verifierArms.find((v) => v.model_kind === "logreg");
+  const eceRatio =
+    gbdtArm && logregArm && gbdtArm.ece_5bin > 0
+      ? logregArm.ece_5bin / gbdtArm.ece_5bin
+      : null;
+  const sortedPretrain = [...data.pretrainPoints].sort((a, b) => a.compute_flops - b.compute_flops);
+  const lossChangePct =
+    sortedPretrain.length >= 2 && sortedPretrain[0].val_loss > 0
+      ? ((sortedPretrain[sortedPretrain.length - 1].val_loss - sortedPretrain[0].val_loss) /
+          sortedPretrain[0].val_loss) *
+        100
+      : null;
+  const nf4Arm = data.precisionPoints.find((p) => p.precision.toLowerCase().includes("nf4"));
 
   return (
     <div>
       <div className="status-bar" style={{ justifyContent: "space-between" }}>
-        <span className="pill online">{data.sourceLabel}</span>
-        <button className="btn sec" style={{ marginTop: 0 }} onClick={refreshFromBackends} disabled={loading}>
+        <span className={`pill ${data.sourceLabel.startsWith("Live Backend") ? "online" : ""}`}>
+          {data.sourceLabel}
+        </span>
+        <button className="btn sec" style={{ marginTop: 0 }} onClick={() => void refreshFromBackends()} disabled={loading}>
           {loading ? "Syncing Backends..." : "Sync Live Research Telemetry"}
         </button>
       </div>
@@ -540,28 +657,42 @@ export function ResearchTab({ forgeUrl, ragUrl, loraUrl }: ResearchTabProps) {
           <div className="kpi-label">Live Gemini Multi-Agent Lift</div>
           <div className="kpi-value">{(data.liveGeminiMultiSeed42Pass * 100).toFixed(0)}% pass@1</div>
           <div className="kpi-sub">
-            +25.0pp vs Single Seed 42 (75.0%) | 28/36 3-seed mean
+            {multiVsSinglePp >= 0 ? "+" : ""}
+            {multiVsSinglePp.toFixed(1)}pp vs Single Seed 42 ({(data.liveGeminiSingleSeed42Pass * 100).toFixed(1)}%) |{" "}
+            {(data.liveGeminiSingle3SeedPass * 100).toFixed(1)}% 3-seed mean
           </div>
         </div>
         <div className="kpi-card">
           <div className="kpi-label">Contrastive BGE nDCG@10</div>
           <div className="kpi-value">{data.scifactAfterNdcg.toFixed(4)}</div>
           <div className="kpi-sub">
-            SciFact 5183x300 (p=0.001) | Gemini HyDE 0.7138 (p=0.010)
+            SciFact {scifactRow ? `${scifactRow.corpus_docs}x${scifactRow.num_queries}` : "—"} (p=
+            {hardNegBoot ? hardNegBoot.pValue.toFixed(3) : "—"}) | Gemini HyDE {data.llmHydeGeminiDenseNdcg.toFixed(4)} (p=
+            {hydeBoot ? hydeBoot.pValue.toFixed(3) : "—"})
           </div>
         </div>
         <div className="kpi-card">
           <div className="kpi-label">Zero-Exec Verifier Calibration</div>
-          <div className="kpi-value">0.0391 ECE</div>
+          <div className="kpi-value">
+            {gbdtArm ? `${gbdtArm.ece_5bin.toFixed(4)} ECE` : `${data.verifierAuc.toFixed(4)} AUC`}
+          </div>
           <div className="kpi-sub">
-            GBDT AUC 0.9912 / F1 0.9474 (1.88x tighter ECE vs LogReg 0.0737)
+            {gbdtArm
+              ? `GBDT AUC ${gbdtArm.roc_auc.toFixed(4)} / F1 ${gbdtArm.f1.toFixed(4)}${
+                  logregArm && eceRatio !== null
+                    ? ` (${eceRatio.toFixed(2)}x ${eceRatio >= 1 ? "tighter" : "vs"} ECE vs LogReg ${logregArm.ece_5bin.toFixed(4)})`
+                    : ""
+                }`
+              : `Top-1 ${(data.verifierTop1 * 100).toFixed(0)}% vs ${(data.verifierRandom * 100).toFixed(0)}% random`}
           </div>
         </div>
         <div className="kpi-card">
           <div className="kpi-label">Pretraining Scaling + NF4</div>
           <div className="kpi-value">alpha = {data.pretrainAlpha.toFixed(2)}</div>
           <div className="kpi-sub">
-            R2={data.pretrainR2.toFixed(3)} (-84.5% loss) | NF4 3.02x RAM cut
+            R2={data.pretrainR2.toFixed(3)}
+            {lossChangePct !== null ? ` (${lossChangePct.toFixed(1)}% loss)` : ""}
+            {nf4Arm ? ` | NF4 ${nf4Arm.memory_reduction_x.toFixed(2)}x RAM cut` : ""}
           </div>
         </div>
       </div>
@@ -571,7 +702,9 @@ export function ResearchTab({ forgeUrl, ragUrl, loraUrl }: ResearchTabProps) {
           <h3>Closed-Loop Data Flywheel (Diff-Hunk SFT &rarr; Execution-DPO)</h3>
           <p style={{ color: "var(--muted)", fontSize: 12, marginTop: 0 }}>
             Compact <code>search/replace</code> patch format on {data.flywheelTrainCount} train / {data.flywheelHeldoutCount}{" "}
-            unseen tasks (`task_09`&ndash;`task_12`). Stage-2 DPO collected 24 on-policy pytest rollouts (`acc=1.0`, `margin=+{data.flywheelDpoMargin.toFixed(2)}`).
+            unseen tasks (recorded split <code>task_09</code>&ndash;<code>task_12</code>). Stage-2 DPO collected{" "}
+            {data.flywheelDpoRollouts} on-policy pytest rollouts (<code>acc={data.flywheelDpoAcc.toFixed(2)}</code>,{" "}
+            <code>margin=+{data.flywheelDpoMargin.toFixed(2)}</code>).
           </p>
           <table>
             <thead>
@@ -597,9 +730,12 @@ export function ResearchTab({ forgeUrl, ragUrl, loraUrl }: ResearchTabProps) {
               </tr>
               <tr>
                 <td>Valid Diff-Hunk JSON</td>
-                <td>25.0%</td>
+                <td>{(data.flywheelBaseJsonRate * 100).toFixed(1)}%</td>
                 <td style={{ color: "var(--ok)" }}>{(data.flywheelSftJsonRate * 100).toFixed(1)}%</td>
-                <td style={{ color: "var(--err)" }}>0.0% (DPO displacement)</td>
+                <td style={{ color: data.flywheelDpoJsonRate > 0 ? "var(--ok)" : "var(--err)" }}>
+                  {(data.flywheelDpoJsonRate * 100).toFixed(1)}%
+                  {data.flywheelDpoJsonRate === 0 ? " (DPO displacement)" : ""}
+                </td>
               </tr>
               <tr>
                 <td>File Match / AST Valid</td>
@@ -614,7 +750,7 @@ export function ResearchTab({ forgeUrl, ragUrl, loraUrl }: ResearchTabProps) {
         </div>
 
         <div className="card">
-          <h3>1,000-Resample Paired Bootstrap CIs (`nDCG@10` Deltas)</h3>
+          <h3>1,000-Resample Paired Bootstrap CIs (<code>nDCG@10</code> Deltas)</h3>
           <BootstrapForestSvg items={data.bootstrapComparisons} />
         </div>
       </div>
@@ -690,7 +826,7 @@ export function ResearchTab({ forgeUrl, ragUrl, loraUrl }: ResearchTabProps) {
               <tr>
                 <td><code>GRPO SFT-Assisted</code></td>
                 <td style={{ color: "var(--ok)" }}>Reward 0.00 &rarr; {data.grpoSftReward.toFixed(2)}</td>
-                <td>KL = 0.9169</td>
+                <td>KL = {data.grpoSftKl.toFixed(4)}</td>
                 <td>{(data.grpoSftJson * 100).toFixed(0)}% valid JSON</td>
               </tr>
             </tbody>
@@ -700,7 +836,7 @@ export function ResearchTab({ forgeUrl, ragUrl, loraUrl }: ResearchTabProps) {
 
       <div className="grid-2">
         <div className="card">
-          <h3>Agent Scaling &amp; Verifier Calibration (`subtle_logic_mutant` Heldout)</h3>
+          <h3>Agent Scaling &amp; Verifier Calibration (<code>subtle_logic_mutant</code> Heldout)</h3>
           {data.scalingCurve.map((pt) => (
             <div key={pt.arm_name} style={{ marginBottom: 8 }}>
               <div style={{ display: "flex", justifyContent: "space-between", fontSize: 12 }}>

@@ -6,17 +6,26 @@ on:
   pull_request:
     branches: [main]
 
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   verify:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
         with:
           node-version: "22"
-      - name: Install, typecheck, and build frontend
+      - name: Install, audit, typecheck, and build frontend
         run: |
           npm ci
+          npm audit --audit-level=high
           npx tsc --noEmit
           npm run build
 
@@ -36,3 +45,35 @@ jobs:
         run: npx playwright install --with-deps chromium
       - name: Run mocked-backend Playwright E2E tests
         run: npm run test:e2e:mocked
+
+  docker:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - name: Build and smoke-test Docker image
+        run: |
+          docker build -t ai-systems-console:ci .
+          uid="$(docker run --rm --entrypoint id ai-systems-console:ci -u)"
+          echo "Container UID: $uid"
+          test "$uid" != "0"
+          docker run --rm -e FORGE_API_KEY="dummy_test_key" --entrypoint sh ai-systems-console:ci -c \
+            '/docker-entrypoint.d/40-auth-headers.sh && grep -q "Bearer dummy_test_key" /etc/nginx/auth/forge.conf && nginx -t'
+          if docker run --rm -e FORGE_API_KEY='bad";key' --entrypoint sh ai-systems-console:ci -c '/docker-entrypoint.d/40-auth-headers.sh'; then
+            echo "Expected forbidden character API key to fail" >&2
+            exit 1
+          fi
+          if docker run --rm -e FORGE_API_KEY="$(printf 'line1\nline2')" --entrypoint sh ai-systems-console:ci -c '/docker-entrypoint.d/40-auth-headers.sh'; then
+            echo "Expected newline API key to fail" >&2
+            exit 1
+          fi
+          docker run -d --name console-smoke -p 127.0.0.1:8080:8080 ai-systems-console:ci
+          trap 'docker rm -f console-smoke >/dev/null 2>&1 || true' EXIT
+          for i in $(seq 1 15); do
+            if curl -fsS http://127.0.0.1:8080/healthz | grep -qx "ok"; then
+              break
+            fi
+            sleep 1
+          done
+          curl -fsS http://127.0.0.1:8080/healthz | grep -qx "ok"
+          curl -fsSI http://127.0.0.1:8080/ | grep -iq "Content-Security-Policy:"

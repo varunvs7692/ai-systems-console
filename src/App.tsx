@@ -1,5 +1,15 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { ResearchTab } from "./ResearchTab";
+import {
+  isHealthyJson,
+  isPrometheusText,
+  safeJsonParseObject,
+  safeParseJson,
+  safeParseJsonObject,
+  sumPromMetric,
+} from "./telemetry";
+
+export { sumPromMetric };
 
 type TabId = "agents" | "rag" | "llm" | "telemetry" | "research";
 
@@ -139,52 +149,12 @@ interface ServicePromStats {
   name: string;
   url: string;
   online: boolean;
+  status?: number;
   raw: string;
   totalReqs: number;
   authBlocks: number;
   rateLimited: number;
-}
-
-export function sumPromMetric(raw: string, prefix: string): number {
-  if (!prefix) return 0;
-  let sum = 0;
-  for (const rawLine of raw.split("\n")) {
-    const line = rawLine.trim();
-    if (!line || line.startsWith("#") || !line.startsWith(prefix)) continue;
-    let idx = prefix.length;
-    const next = line[idx];
-    if (next === "{") {
-      // Advance past label selector, respecting quoted strings and escape sequences.
-      let inQuote = false;
-      idx += 1;
-      while (idx < line.length) {
-        const ch = line[idx];
-        if (inQuote) {
-          if (ch === "\\") {
-            idx += 2;
-            continue;
-          }
-          if (ch === '"') inQuote = false;
-        } else if (ch === '"') {
-          inQuote = true;
-        } else if (ch === "}") {
-          idx += 1;
-          break;
-        }
-        idx += 1;
-      }
-      if (inQuote || line[idx - 1] !== "}") continue;
-    } else if (next !== " " && next !== "\t") {
-      continue;
-    }
-    const rest = line.slice(idx).trim();
-    if (!rest) continue;
-    // First whitespace-delimited token after metric/labels is the sample value (ignoring optional timestamp).
-    const valToken = rest.split(/\s+/)[0];
-    const val = Number(valToken);
-    if (Number.isFinite(val)) sum += val;
-  }
-  return Math.round(sum);
+  piiRedactions: number;
 }
 
 function renderDiffViewer(diff: string) {
@@ -253,89 +223,172 @@ export default function App() {
   // Prometheus Telemetry state
   const [promStats, setPromStats] = useState<ServicePromStats[]>([]);
 
-  const fetchMetricsSnapshot = async () => {
+  const mountedRef = useRef(true);
+  const hasTasksRef = useRef(false);
+  const hasLoraArmsRef = useRef(false);
+  const hasPolyglotRef = useRef(false);
+  const activeEventSourceRef = useRef<EventSource | null>(null);
+  const metricsAbortRef = useRef<AbortController | null>(null);
+  const ragAbortRef = useRef<AbortController | null>(null);
+
+  hasTasksRef.current = tasks.length > 0;
+  hasLoraArmsRef.current = loraArms.length > 0;
+  hasPolyglotRef.current = polyglotMap !== null;
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      activeEventSourceRef.current?.close();
+      activeEventSourceRef.current = null;
+      metricsAbortRef.current?.abort();
+      ragAbortRef.current?.abort();
+    };
+  }, []);
+
+  const fetchMetricsSnapshot = useCallback(async () => {
+    metricsAbortRef.current?.abort();
+    const controller = new AbortController();
+    metricsAbortRef.current = controller;
     const specs: Array<[string, string]> = [
       ["forge-agent", FORGE_URL],
       ["rag-bench", RAG_URL],
       ["lora-forge", LORA_URL]
     ];
     const out = await Promise.all(
-      specs.map(async ([name, url]) => {
+      specs.map(async ([name, url]): Promise<ServicePromStats> => {
         try {
-          const res = await fetch(`${url}/metrics`);
-          const raw = res.ok ? await res.text() : "";
+          const res = await fetch(`${url}/metrics`, { signal: controller.signal });
+          if (!res.ok) {
+            return {
+              name,
+              url,
+              online: false,
+              status: res.status,
+              raw: "",
+              totalReqs: 0,
+              authBlocks: 0,
+              rateLimited: 0,
+              piiRedactions: 0,
+            };
+          }
+          const raw = await res.text();
+          if (!isPrometheusText(res, raw)) {
+            return {
+              name,
+              url,
+              online: false,
+              status: res.status,
+              raw: "",
+              totalReqs: 0,
+              authBlocks: 0,
+              rateLimited: 0,
+              piiRedactions: 0,
+            };
+          }
           return {
             name,
             url,
-            online: res.ok,
+            online: true,
+            status: res.status,
             raw,
             totalReqs: sumPromMetric(raw, "http_requests_total"),
             authBlocks: sumPromMetric(raw, "security_auth_rejections_total"),
-            rateLimited: sumPromMetric(raw, "security_rate_limited_total")
+            rateLimited: sumPromMetric(raw, "security_rate_limited_total"),
+            piiRedactions: sumPromMetric(raw, "pii_redactions_total"),
           };
         } catch {
-          return { name, url, online: false, raw: "", totalReqs: 0, authBlocks: 0, rateLimited: 0 };
+          return {
+            name,
+            url,
+            online: false,
+            raw: "",
+            totalReqs: 0,
+            authBlocks: 0,
+            rateLimited: 0,
+            piiRedactions: 0,
+          };
         }
       })
     );
-    setPromStats(out);
-  };
+    if (!controller.signal.aborted && mountedRef.current) {
+      setPromStats(out);
+    }
+  }, []);
 
   useEffect(() => {
+    const controller = new AbortController();
+    const { signal } = controller;
+
     const pollHealth = async () => {
       const check = async (url: string) => {
         try {
-          const r = await fetch(`${url}/health`);
-          return r.ok;
+          const r = await fetch(`${url}/health`, { signal });
+          return await isHealthyJson(r);
         } catch {
           return false;
         }
       };
       const [f, r, l] = await Promise.all([check(FORGE_URL), check(RAG_URL), check(LORA_URL)]);
+      if (signal.aborted || !mountedRef.current) return;
       setHealth({ forge: f, rag: r, lora: l });
-      if (f && tasks.length === 0) {
-        fetch(`${FORGE_URL}/api/tasks`, { headers: apiHeaders() })
-          .then((res) => (res.ok ? res.json() : Promise.reject(new Error(`HTTP ${res.status}`))))
-          .then(setTasks)
+      if (f && !hasTasksRef.current) {
+        fetch(`${FORGE_URL}/api/tasks`, { headers: apiHeaders(), signal })
+          .then((res) => safeParseJson(res))
+          .then((items) => {
+            if (!signal.aborted && mountedRef.current && Array.isArray(items)) setTasks(items as TaskItem[]);
+          })
           .catch(() => {});
-        fetch(`${FORGE_URL}/api/runs?limit=10`, { headers: apiHeaders() })
-          .then((res) => (res.ok ? res.json() : Promise.reject(new Error(`HTTP ${res.status}`))))
-          .then(setRuns)
-          .catch(() => {});
-      }
-      if (f && !polyglotMap) {
-        fetch(`${FORGE_URL}/api/polyglot-map`, { headers: apiHeaders() })
-          .then((res) => (res.ok ? res.json() : null))
-          .then((d) => {
-            if (d && Array.isArray(d.top_pagerank)) setPolyglotMap(d);
+        fetch(`${FORGE_URL}/api/runs?limit=10`, { headers: apiHeaders(), signal })
+          .then((res) => safeParseJson(res))
+          .then((items) => {
+            if (!signal.aborted && mountedRef.current && Array.isArray(items)) setRuns(items as RunSummary[]);
           })
           .catch(() => {});
       }
-      if (f) {
-        fetch(`${FORGE_URL}/api/approvals`, { headers: apiHeaders() })
-          .then((res) => (res.ok ? res.json() : []))
-          .then((items: ApprovalReq[]) => {
-            if (Array.isArray(items) && items.length > 0) {
-              setPendingHitl(items[0]);
+      if (f && !hasPolyglotRef.current) {
+        fetch(`${FORGE_URL}/api/polyglot-map`, { headers: apiHeaders(), signal })
+          .then((res) => safeParseJsonObject(res))
+          .then((d) => {
+            if (!signal.aborted && mountedRef.current && d && Array.isArray(d.top_pagerank)) {
+              setPolyglotMap(d as unknown as PolyglotMapData);
             }
           })
           .catch(() => {});
       }
-      if (l && loraArms.length === 0) {
-        fetch(`${LORA_URL}/api/benchmark`, { headers: apiHeaders() })
-          .then((res) => (res.ok ? res.json() : Promise.reject(new Error(`HTTP ${res.status}`))))
-          .then((d) => setLoraArms(d.report?.arms || []))
+      if (f) {
+        fetch(`${FORGE_URL}/api/approvals`, { headers: apiHeaders(), signal })
+          .then((res) => safeParseJson(res))
+          .then((items) => {
+            if (!signal.aborted && mountedRef.current && Array.isArray(items) && items.length > 0) {
+              setPendingHitl(items[0] as ApprovalReq);
+            }
+          })
+          .catch(() => {});
+      }
+      if (l && !hasLoraArmsRef.current) {
+        fetch(`${LORA_URL}/api/benchmark`, { headers: apiHeaders(), signal })
+          .then((res) => safeParseJsonObject(res))
+          .then((d) => {
+            const report = d?.report && typeof d.report === "object" ? (d.report as Record<string, unknown>) : null;
+            if (!signal.aborted && mountedRef.current && Array.isArray(report?.arms)) {
+              setLoraArms(report.arms as LoraArm[]);
+            }
+          })
           .catch(() => {});
       }
     };
-    pollHealth();
-    fetchMetricsSnapshot();
+    void pollHealth();
+    void fetchMetricsSnapshot();
     const id = setInterval(() => {
-      pollHealth();
-      fetchMetricsSnapshot();
+      void pollHealth();
+      void fetchMetricsSnapshot();
     }, 6000);
-    return () => clearInterval(id);
-  }, [tasks.length, loraArms.length, polyglotMap]);
+    return () => {
+      controller.abort();
+      clearInterval(id);
+    };
+  }, [fetchMetricsSnapshot]);
 
   const inspectRun = async (runId: string) => {
     try {
@@ -351,6 +404,8 @@ export default function App() {
   };
 
   const launchAgentRun = async () => {
+    activeEventSourceRef.current?.close();
+    activeEventSourceRef.current = null;
     setUiError(null);
     setRunLoading(true);
     setEvents(["Launching agent pipeline..."]);
@@ -369,11 +424,26 @@ export default function App() {
       });
       if (!res.ok) throw new Error(`Start run failed: HTTP ${res.status}`);
       const { run_id } = (await res.json()) as { run_id: string };
+      if (!mountedRef.current) return;
       const es = new EventSource(`${FORGE_URL}/api/runs/${run_id}/events`);
-      const append = (line: string) => setEvents((prev) => [...prev.slice(-40), line]);
-      es.onerror = () => {
+      activeEventSourceRef.current = es;
+      let streamDone = false;
+      const append = (line: string) => {
+        if (mountedRef.current) setEvents((prev) => [...prev.slice(-40), line]);
+      };
+      const closeStream = () => {
+        if (activeEventSourceRef.current === es) {
+          activeEventSourceRef.current = null;
+        }
+        streamDone = true;
         es.close();
-        setRunLoading(false);
+      };
+      es.onerror = () => {
+        if (!streamDone) {
+          append("[stream_closed] SSE connection interrupted");
+        }
+        closeStream();
+        if (mountedRef.current) setRunLoading(false);
       };
       for (const evt of [
         "span_start",
@@ -385,24 +455,39 @@ export default function App() {
         "error"
       ]) {
         es.addEventListener(evt, async (ev) => {
-          const data = JSON.parse((ev as MessageEvent).data);
-          append(`[${evt}] ${data.name || data.path || data.message || ""} ${data.duration_ms ? `${data.duration_ms}ms` : ""}`);
-          if (evt === "approval_required") setPendingHitl(data.request);
-          if (evt === "approval_decided") setPendingHitl(null);
+          if (evt === "error" && (!(ev instanceof MessageEvent) || typeof ev.data !== "string")) {
+            return;
+          }
+          const data = safeJsonParseObject(String((ev as MessageEvent).data ?? ""));
+          if (!data) {
+            append(`[${evt}] (malformed JSON event)`);
+            return;
+          }
+          const label = String(data.name || data.path || data.message || "");
+          const dur = data.duration_ms ? `${String(data.duration_ms)}ms` : "";
+          append(`[${evt}] ${label} ${dur}`.trimEnd());
+          if (evt === "approval_required" && data.request && typeof data.request === "object") {
+            if (mountedRef.current) setPendingHitl(data.request as ApprovalReq);
+          }
+          if (evt === "approval_decided" && mountedRef.current) setPendingHitl(null);
           if (evt === "run_complete" || evt === "error") {
-            es.close();
-            setRunLoading(false);
+            closeStream();
+            if (mountedRef.current) setRunLoading(false);
             await inspectRun(run_id);
             fetch(`${FORGE_URL}/api/runs?limit=10`, { headers: apiHeaders() })
-              .then((r) => r.json())
-              .then(setRuns)
+              .then((r) => (r.ok ? safeParseJson(r) : null))
+              .then((items) => {
+                if (mountedRef.current && Array.isArray(items)) setRuns(items as RunSummary[]);
+              })
               .catch(() => {});
           }
         });
       }
     } catch (err) {
-      setRunLoading(false);
-      setUiError(String(err));
+      if (mountedRef.current) {
+        setRunLoading(false);
+        setUiError(String(err));
+      }
     }
   };
 
@@ -456,6 +541,9 @@ export default function App() {
   };
 
   const executeRagQuery = async () => {
+    ragAbortRef.current?.abort();
+    const controller = new AbortController();
+    ragAbortRef.current = controller;
     setUiError(null);
     setRagLoading(true);
     setCragMeta("");
@@ -465,10 +553,12 @@ export default function App() {
         const res = await fetch(`${RAG_URL}/api/crag`, {
           method: "POST",
           headers: apiHeaders({ "Content-Type": "application/json" }),
-          body: JSON.stringify({ query: ragQuery, top_k: 5 })
+          body: JSON.stringify({ query: ragQuery, top_k: 5 }),
+          signal: controller.signal,
         });
         if (!res.ok) throw new Error(`CRAG failed: HTTP ${res.status}`);
         const data = await res.json();
+        if (controller.signal.aborted || !mountedRef.current) return;
         setRagResult(data.response);
         setCragMeta(
           `CRAG sub_queries=${data.sub_queries?.length || 1} | rewrites=${data.corrective_rewrites?.length || 0} | dropped_noise=${data.dropped_noise_ids?.length || 0} | web_fallback=${data.needs_web_fallback}`
@@ -485,7 +575,8 @@ export default function App() {
             strategy: ragStrategy,
             top_k: 5,
             use_local_llm: useLocalLlm
-          })
+          }),
+          signal: controller.signal,
         });
         if (!res.ok) throw new Error(`RAG SSE stream failed: HTTP ${res.status}`);
         const reader = res.body?.getReader();
@@ -495,22 +586,21 @@ export default function App() {
         const processBlock = (block: string) => {
           const dataLine = block.split("\n").find((l) => l.startsWith("data:"));
           if (!dataLine) return;
-          try {
-            const evt = JSON.parse(dataLine.slice(5).trim());
-            if (evt.stage === "complete" && evt.response) {
-              setRagResult(evt.response);
-            } else if (evt.stage) {
-              setRagStages((prev) =>
-                prev.some((s) => s.startsWith(`[${evt.stage}]`))
-                  ? prev
-                  : [...prev, `[${evt.stage}] ${evt.detail}`]
-              );
-            }
-          } catch {
-            // ignore malformed partial frame
+          const evt = safeJsonParseObject(dataLine.slice(5).trim());
+          if (!evt || !mountedRef.current || controller.signal.aborted) return;
+          if (evt.stage === "complete" && evt.response && typeof evt.response === "object") {
+            setRagResult(evt.response as RagResult);
+          } else if (typeof evt.stage === "string") {
+            const stage = evt.stage;
+            const detail = String(evt.detail ?? "");
+            setRagStages((prev) =>
+              prev.some((s) => s.startsWith(`[${stage}]`))
+                ? prev
+                : [...prev, `[${stage}] ${detail}`]
+            );
           }
         };
-        while (true) {
+        while (!controller.signal.aborted) {
           const { value, done } = await reader.read();
           if (done) {
             if (buf.trim()) processBlock(buf);
@@ -534,15 +624,17 @@ export default function App() {
           strategy: ragStrategy,
           top_k: 5,
           use_local_llm: useLocalLlm
-        })
+        }),
+        signal: controller.signal,
       });
       if (!res.ok) throw new Error(`RAG query failed: HTTP ${res.status}`);
       const data = await res.json();
-      setRagResult(data);
+      if (!controller.signal.aborted && mountedRef.current) setRagResult(data);
     } catch (err) {
-      setUiError(String(err));
+      if (err instanceof DOMException && err.name === "AbortError") return;
+      if (!controller.signal.aborted && mountedRef.current) setUiError(String(err));
     } finally {
-      setRagLoading(false);
+      if (!controller.signal.aborted && mountedRef.current) setRagLoading(false);
     }
   };
 
@@ -619,7 +711,11 @@ export default function App() {
 
   const maxSpanMs = Math.max(1, ...spans.map((s) => s.duration_ms || 0));
   const onlineCount = Number(health.forge) + Number(health.rag) + Number(health.lora);
+  const metricsOnlineCount = promStats.filter((s) => s.online).length;
   const totalPromReqs = promStats.reduce((acc, s) => acc + s.totalReqs, 0);
+  const totalAuthBlocks = promStats.reduce((acc, s) => acc + s.authBlocks, 0);
+  const totalRateLimited = promStats.reduce((acc, s) => acc + s.rateLimited, 0);
+  const totalPiiRedactions = promStats.reduce((acc, s) => acc + s.piiRedactions, 0);
   const maxPr = Math.max(0.01, ...(polyglotMap?.top_pagerank.map((x) => x.score) || [0.01]));
 
   return (
@@ -697,8 +793,14 @@ export default function App() {
           </div>
           <div className="kpi-card">
             <div className="kpi-label">Security Guardrails</div>
-            <div className="kpi-value">PII + SecBench</div>
-            <div className="kpi-sub">10/10 Attacks Blocked &middot; Auto Redact</div>
+            <div className="kpi-value">
+              {metricsOnlineCount > 0 ? `${totalAuthBlocks + totalRateLimited} blocked` : "Auth + RateLimit"}
+            </div>
+            <div className="kpi-sub">
+              {metricsOnlineCount > 0
+                ? `401: ${totalAuthBlocks} · 429: ${totalRateLimited} · PII: ${totalPiiRedactions}`
+                : "Connect /metrics for live counts"}
+            </div>
           </div>
         </div>
 
@@ -1094,7 +1196,20 @@ export default function App() {
               <button className="btn sec" style={{ marginLeft: 0, marginBottom: 12 }} onClick={fetchMetricsSnapshot}>
                 Refresh /metrics
               </button>
-              <pre>{promStats.map((s) => `### ${s.name}\n${s.raw || "(offline)"}`).join("\n")}</pre>
+              <pre>
+                {promStats
+                  .map((s) => {
+                    if (s.online) return `### ${s.name}\n${s.raw}`;
+                    if (s.status === 401) {
+                      return `### ${s.name}\n(HTTP 401 Unauthorized — check API key configuration)`;
+                    }
+                    if (s.status !== undefined && s.status >= 200 && s.status < 300) {
+                      return `### ${s.name}\n(invalid non-Prometheus response, HTTP ${s.status})`;
+                    }
+                    return `### ${s.name}\n(offline${s.status !== undefined ? `, HTTP ${s.status}` : ""})`;
+                  })
+                  .join("\n")}
+              </pre>
             </div>
           </div>
         )}

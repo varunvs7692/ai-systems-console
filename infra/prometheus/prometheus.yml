@@ -1,13 +1,25 @@
 global:
   scrape_interval: 5s
 
+# NOTE: When FORGE_API_KEY / RAG_API_KEY / LORA_API_KEY are set on the backends,
+# /metrics requires Authorization: Bearer <token>. Mount secret files read-only into
+# /etc/prometheus/secrets/ and uncomment the matching authorization blocks below.
 scrape_configs:
   - job_name: forge-agent
     static_configs:
       - targets: ["forge-agent:8000"]
+    # authorization:
+    #   type: Bearer
+    #   credentials_file: /etc/prometheus/secrets/forge_api_key
   - job_name: rag-bench
     static_configs:
       - targets: ["rag-bench:8001"]
+    # authorization:
+    #   type: Bearer
+    #   credentials_file: /etc/prometheus/secrets/rag_api_key
   - job_name: lora-forge
     static_configs:
       - targets: ["lora-forge:8002"]
+    # authorization:
+    #   type: Bearer
+    #   credentials_file: /etc/prometheus/secrets/lora_api_key

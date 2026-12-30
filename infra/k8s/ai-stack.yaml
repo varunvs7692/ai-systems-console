@@ -3,6 +3,21 @@ kind: Namespace
 metadata:
   name: ai-systems
 ---
+# Reference Secret template — create out-of-band via SealedSecrets, ExternalSecrets,
+# or `kubectl create secret generic ai-stack-secrets -n ai-systems ...`.
+# Never commit real API keys into Git.
+apiVersion: v1
+kind: Secret
+metadata:
+  name: ai-stack-secrets
+  namespace: ai-systems
+type: Opaque
+stringData:
+  FORGE_API_KEY: ""
+  RAG_API_KEY: ""
+  LORA_API_KEY: ""
+  FORGE_RAG_BENCH_API_KEY: ""
+---
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -16,19 +31,51 @@ spec:
     metadata:
       labels: { app: forge-agent }
     spec:
+      # NOTE: Pair with backend non-root Dockerfile upgrade and writable data volume before deploy.
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        seccompProfile: { type: RuntimeDefault }
       containers:
         - name: forge-agent
-          image: ghcr.io/varunvs7692/forge-agent:latest
+          # Placeholder versioned tag matching forge-agent/pyproject.toml (0.4.0).
+          # Replace with an immutable @sha256:<digest> from your release pipeline before prod deploy.
+          image: ghcr.io/varunvs7692/forge-agent:0.4.0
           ports: [{ containerPort: 8000 }]
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities: { drop: ["ALL"] }
           env:
             - name: FORGE_RATE_LIMIT_RPM
               value: "240"
+            - name: FORGE_RAG_BENCH_URL
+              value: "http://rag-bench:8001"
+            - name: FORGE_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: ai-stack-secrets
+                  key: FORGE_API_KEY
+                  optional: true
+            - name: FORGE_RAG_BENCH_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: ai-stack-secrets
+                  key: FORGE_RAG_BENCH_API_KEY
+                  optional: true
+          startupProbe:
+            httpGet: { path: /health, port: 8000 }
+            periodSeconds: 5
+            failureThreshold: 12
           readinessProbe:
             httpGet: { path: /health, port: 8000 }
             initialDelaySeconds: 5
+            periodSeconds: 10
           livenessProbe:
             httpGet: { path: /health, port: 8000 }
             initialDelaySeconds: 15
+            periodSeconds: 20
           resources:
             requests: { cpu: "500m", memory: "1Gi" }
             limits: { cpu: "2000m", memory: "3Gi" }
@@ -75,13 +122,43 @@ spec:
     metadata:
       labels: { app: rag-bench }
     spec:
+      # NOTE: Pair with backend non-root Dockerfile upgrade and writable data volume before deploy.
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        seccompProfile: { type: RuntimeDefault }
       containers:
         - name: rag-bench
-          image: ghcr.io/varunvs7692/rag-bench:latest
+          # Placeholder versioned tag matching rag-bench/pyproject.toml (0.1.0).
+          # Replace with an immutable @sha256:<digest> from your release pipeline before prod deploy.
+          image: ghcr.io/varunvs7692/rag-bench:0.1.0
           ports: [{ containerPort: 8001 }]
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities: { drop: ["ALL"] }
+          env:
+            - name: RAG_EMBEDDER_BACKEND
+              value: "local"
+            - name: RAG_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: ai-stack-secrets
+                  key: RAG_API_KEY
+                  optional: true
+          startupProbe:
+            httpGet: { path: /health, port: 8001 }
+            periodSeconds: 5
+            failureThreshold: 18
           readinessProbe:
             httpGet: { path: /health, port: 8001 }
             initialDelaySeconds: 5
+            periodSeconds: 10
+          livenessProbe:
+            httpGet: { path: /health, port: 8001 }
+            initialDelaySeconds: 15
+            periodSeconds: 20
           resources:
             requests: { cpu: "500m", memory: "2Gi" }
             limits: { cpu: "2000m", memory: "4Gi" }
@@ -108,13 +185,41 @@ spec:
     metadata:
       labels: { app: lora-forge }
     spec:
+      # NOTE: Pair with backend non-root Dockerfile upgrade and writable data volume before deploy.
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        seccompProfile: { type: RuntimeDefault }
       containers:
         - name: lora-forge
-          image: ghcr.io/varunvs7692/lora-forge:latest
+          # Placeholder versioned tag matching lora-forge/pyproject.toml (0.1.0).
+          # Replace with an immutable @sha256:<digest> from your release pipeline before prod deploy.
+          image: ghcr.io/varunvs7692/lora-forge:0.1.0
           ports: [{ containerPort: 8002 }]
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities: { drop: ["ALL"] }
+          env:
+            - name: LORA_API_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: ai-stack-secrets
+                  key: LORA_API_KEY
+                  optional: true
+          startupProbe:
+            httpGet: { path: /health, port: 8002 }
+            periodSeconds: 5
+            failureThreshold: 18
           readinessProbe:
             httpGet: { path: /health, port: 8002 }
             initialDelaySeconds: 8
+            periodSeconds: 10
+          livenessProbe:
+            httpGet: { path: /health, port: 8002 }
+            initialDelaySeconds: 20
+            periodSeconds: 20
           resources:
             requests: { cpu: "1000m", memory: "2Gi" }
             limits: { cpu: "4000m", memory: "6Gi" }
@@ -127,3 +232,113 @@ metadata:
 spec:
   selector: { app: lora-forge }
   ports: [{ port: 8002, targetPort: 8002 }]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: web-console
+  namespace: ai-systems
+spec:
+  replicas: 2
+  selector:
+    matchLabels: { app: web-console }
+  template:
+    metadata:
+      labels: { app: web-console }
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 101
+        runAsGroup: 101
+        fsGroup: 101
+        seccompProfile: { type: RuntimeDefault }
+      containers:
+        - name: web-console
+          # Placeholder versioned tag matching web-console/package.json (0.2.0).
+          # Replace with an immutable @sha256:<digest> from your release pipeline before prod deploy.
+          image: ghcr.io/varunvs7692/ai-systems-console:0.2.0
+          ports: [{ containerPort: 8080 }]
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: ["ALL"] }
+          volumeMounts:
+            - { name: nginx-auth, mountPath: /etc/nginx/auth }
+            - { name: nginx-cache, mountPath: /var/cache/nginx }
+            - { name: nginx-tmp, mountPath: /tmp }
+          startupProbe:
+            httpGet: { path: /healthz, port: 8080 }
+            periodSeconds: 3
+            failureThreshold: 10
+          readinessProbe:
+            httpGet: { path: /healthz, port: 8080 }
+            initialDelaySeconds: 2
+            periodSeconds: 10
+          livenessProbe:
+            httpGet: { path: /healthz, port: 8080 }
+            initialDelaySeconds: 10
+            periodSeconds: 20
+          resources:
+            requests: { cpu: "50m", memory: "64Mi" }
+            limits: { cpu: "250m", memory: "128Mi" }
+      volumes:
+        - name: nginx-auth
+          emptyDir: {}
+        - name: nginx-cache
+          emptyDir: {}
+        - name: nginx-tmp
+          emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: web-console
+  namespace: ai-systems
+spec:
+  selector: { app: web-console }
+  ports: [{ port: 80, targetPort: 8080 }]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny-ingress
+  namespace: ai-systems
+spec:
+  podSelector: {}
+  policyTypes: ["Ingress"]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-console-to-backends
+  namespace: ai-systems
+spec:
+  podSelector:
+    matchExpressions:
+      - key: app
+        operator: In
+        values: ["forge-agent", "rag-bench", "lora-forge"]
+  policyTypes: ["Ingress"]
+  ingress:
+    - from:
+        - podSelector: { matchLabels: { app: web-console } }
+        - namespaceSelector: { matchLabels: { kubernetes.io/metadata.name: monitoring } }
+      ports:
+        - { protocol: TCP, port: 8000 }
+        - { protocol: TCP, port: 8001 }
+        - { protocol: TCP, port: 8002 }
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-forge-to-rag
+  namespace: ai-systems
+spec:
+  podSelector:
+    matchLabels: { app: rag-bench }
+  policyTypes: ["Ingress"]
+  ingress:
+    - from:
+        - podSelector: { matchLabels: { app: forge-agent } }
+      ports:
+        - { protocol: TCP, port: 8001 }

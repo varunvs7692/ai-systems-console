@@ -2,9 +2,15 @@ import { defineConfig } from "@playwright/test";
 
 declare const process: { env: Record<string, string | undefined>; platform: string };
 
-const isCI = Boolean(process.env.CI);
+const rawCI = process.env.CI?.trim().toLowerCase();
+const isCI = Boolean(rawCI && rawCI !== "false" && rawCI !== "0");
+const rawChannel = process.env.PLAYWRIGHT_CHANNEL?.trim();
 const browserChannel =
-  process.env.PLAYWRIGHT_CHANNEL || (!isCI && process.platform === "win32" ? "msedge" : undefined);
+  process.env.PLAYWRIGHT_CHANNEL !== undefined
+    ? rawChannel || undefined
+    : !isCI && process.platform === "win32"
+      ? "msedge"
+      : undefined;
 
 export default defineConfig({
   testDir: "./tests",

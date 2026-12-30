@@ -35,4 +35,4 @@ jobs:
       - name: Install Playwright Chromium
         run: npx playwright install --with-deps chromium
       - name: Run mocked-backend Playwright E2E tests
-        run: npx playwright test --grep @mocked
+        run: npm run test:e2e:mocked

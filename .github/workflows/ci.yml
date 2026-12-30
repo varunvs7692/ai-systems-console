@@ -19,3 +19,20 @@ jobs:
           npm ci
           npx tsc --noEmit
           npm run build
+
+  e2e:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+      - name: Install dependencies and build frontend
+        run: |
+          npm ci
+          npm run build
+      - name: Install Playwright Chromium
+        run: npx playwright install --with-deps chromium
+      - name: Run mocked-backend Playwright E2E tests
+        run: npx playwright test --grep @mocked

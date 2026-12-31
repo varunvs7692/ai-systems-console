@@ -42,3 +42,25 @@ npm run dev        # Serves UI on http://127.0.0.1:3000
 |---|---|
 | Live React UI, SSE streaming traces, HITL approvals, error states, Research Observatory metrics (with recorded v2 fallback when backends are offline), and `/metrics` OpenMetrics scraping across all 5 tabs (no `VITE_API_KEY` or hardcoded secrets in `src/`). | Upstream bearer-token injection in [`nginx.conf`](nginx.conf) (static proxy only — requires private network isolation or startup `envsubst`/secret templating) or [`vercel.json`](vercel.json) (SPA rewrite only, no `/proxy/*` routes). |
 | TypeScript typecheck (`npx tsc --noEmit`), Vite production build (`npm run build`), and `nginx.conf` security headers (`nosniff`, `DENY`, `Referrer-Policy`, `Permissions-Policy`, `server_tokens off`). | Multi-replica Kubernetes HPA autoscaling, live Docker Compose Prometheus/Grafana containers, or hosted Vercel/Render cloud deploys (`Docker Desktop` daemon was offline on this host). |
+
+## Attribution, Citation & License
+
+Built and maintained by **Varun Sahu** ([@varunvs7692](https://github.com/varunvs7692)). Licensed under the **[Apache License, Version 2.0](LICENSE)** (see [`NOTICE`](NOTICE) and [`CITATION.cff`](CITATION.cff); earlier releases `<= v0.3.0` were distributed under MIT).
+
+If AI Systems Console helps your observability setup or demos, please keep attribution intact and feel free to embed this optional badge:
+
+```markdown
+[![UI: AI Systems Console](https://img.shields.io/badge/UI-AI%20Systems%20Console-38bdf8)](https://github.com/varunvs7692/ai-systems-console)
+```
+
+```bibtex
+@software{sahu2026aisystemsconsole,
+  author  = {Sahu, Varun},
+  title   = {AI Systems Console},
+  year    = {2026},
+  version = {0.3.0},
+  url     = {https://github.com/varunvs7692/ai-systems-console}
+}
+```
+
+Contributions are welcome — see [`CONTRIBUTING.md`](CONTRIBUTING.md), [`CODE_OF_CONDUCT.md`](CODE_OF_CONDUCT.md), and [`SECURITY.md`](SECURITY.md).

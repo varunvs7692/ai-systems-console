@@ -1341,6 +1341,29 @@ export default function App() {
           </ErrorBoundary>
         )}
       </main>
+      <footer className="app-footer">
+        <span>
+          Built by{" "}
+          <a href="https://github.com/varunvs7692" target="_blank" rel="noreferrer">
+            Varun Sahu
+          </a>{" "}
+          · Apache-2.0
+        </span>
+        <nav className="footer-links" aria-label="Upstream repositories">
+          <a href="https://github.com/varunvs7692/ai-systems-console" target="_blank" rel="noreferrer">
+            Console
+          </a>
+          <a href="https://github.com/varunvs7692/forge-agent" target="_blank" rel="noreferrer">
+            forge-agent
+          </a>
+          <a href="https://github.com/varunvs7692/rag-bench" target="_blank" rel="noreferrer">
+            rag-bench
+          </a>
+          <a href="https://github.com/varunvs7692/lora-forge" target="_blank" rel="noreferrer">
+            lora-forge
+          </a>
+        </nav>
+      </footer>
       <CommandPalette open={paletteOpen} commands={paletteCommands} onClose={() => setPaletteOpen(false)} />
     </>
   );

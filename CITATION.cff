@@ -1,0 +1,20 @@
+cff-version: 1.2.0
+title: "AI Systems Console"
+message: "If you use AI Systems Console in your stack, demo, or documentation, please cite it using this metadata."
+type: software
+authors:
+  - family-names: Sahu
+    given-names: Varun
+    email: varunvs7692@gmail.com
+repository-code: "https://github.com/varunvs7692/ai-systems-console"
+url: "https://github.com/varunvs7692/ai-systems-console"
+license: Apache-2.0
+version: "0.3.0"
+date-released: "2026-12-31"
+keywords:
+  - react
+  - typescript
+  - observability
+  - control-plane
+  - mlops
+  - ai-agents

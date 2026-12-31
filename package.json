@@ -2,7 +2,29 @@
   "name": "ai-engineering-console",
   "private": true,
   "version": "0.3.0",
-  "license": "MIT",
+  "license": "Apache-2.0",
+  "author": {
+    "name": "Varun Sahu",
+    "email": "varunvs7692@gmail.com",
+    "url": "https://github.com/varunvs7692"
+  },
+  "homepage": "https://github.com/varunvs7692/ai-systems-console",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/varunvs7692/ai-systems-console.git"
+  },
+  "bugs": {
+    "url": "https://github.com/varunvs7692/ai-systems-console/issues"
+  },
+  "keywords": [
+    "react",
+    "typescript",
+    "observability",
+    "control-plane",
+    "mlops",
+    "ai-agents",
+    "rag"
+  ],
   "type": "module",
   "scripts": {
     "dev": "vite --port 3000",

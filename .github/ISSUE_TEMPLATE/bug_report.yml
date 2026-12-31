@@ -1,0 +1,23 @@
+name: Bug Report
+description: Report a reproducible bug in AI Systems Console
+labels: ["bug"]
+body:
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to reproduce
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: Environment (OS / Browser / Node version)
+      placeholder: "Windows 11 / Chromium / Node 22"
+    validations:
+      required: true

@@ -5,6 +5,7 @@ import {
   safeJsonParseObject,
   sumPromMetric,
 } from "../src/telemetry";
+import { buildSnapshotMarkdown } from "../src/utils/snapshot";
 
 test(
   "control plane UI renders all 5 tabs cleanly offline without page errors",
@@ -268,6 +269,28 @@ test(
     expect(safeJsonParseObject("{bad")).toBeNull();
     expect(safeJsonParseObject("[]")).toBeNull();
     expect(safeJsonParseObject('{"name":"ok"}')).toEqual({ name: "ok" });
+
+    const md = buildSnapshotMarkdown({
+      generatedAt: "2027-01-01T00:00:00Z",
+      health: { forge: true, rag: true, lora: false },
+      metrics: { onlineServices: 2, totalRequests: 10, authBlocks: 0, rateLimited: 0, piiRedactions: 0 },
+      latestRuns: [
+        {
+          run_id: "r1",
+          task_id: "a\\|b`c",
+          mode: "multi_agent",
+          resolved: true,
+          cost_usd: 0,
+          latency_ms: 12,
+        },
+      ],
+      ragFaithfulness: 0.9,
+      ragCitationCount: 2,
+      scifactArms: [],
+      loraArms: [],
+    });
+    expect(md).toContain("a\\\\\\|b\\`c");
+    expect(md).toContain("Generated with [AI Systems Console](https://github.com/varunvs7692/ai-systems-console) by Varun Sahu.");
   }
 );
 
@@ -288,6 +311,7 @@ test(
 
     await page.goto("/");
     await expect(page.getByText("forge-agent (:8000): OFFLINE")).toBeVisible();
+    await expect(page.getByText(/Built by Varun Sahu · Apache-2\.0/)).toBeVisible();
     await expect(page.getByText("rag-bench (:8001): OFFLINE")).toBeVisible();
     await expect(page.getByText("lora-forge (:8002): OFFLINE")).toBeVisible();
     await expect(page.getByText("0 / 3 ONLINE")).toBeVisible();

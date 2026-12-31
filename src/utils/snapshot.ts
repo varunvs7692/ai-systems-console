@@ -23,11 +23,11 @@ export interface SnapshotPayload {
 }
 
 function cleanText(value: string): string {
-  // Strip control characters and escape pipes/backticks for safe Markdown rendering.
+  // Strip control characters and escape backslashes, pipes, and backticks for safe Markdown rendering.
   return Array.from(value)
     .filter((ch) => ch >= " " && ch !== "\x7f")
     .join("")
-    .replace(/[|`]/g, "\\$&")
+    .replace(/[\\|`]/g, "\\$&")
     .slice(0, 160);
 }
 
@@ -60,7 +60,12 @@ export function buildSnapshotMarkdown(snap: SnapshotPayload): string {
       lines.push(`- ${cleanText(a.arm_name)}: json_valid=${a.json_valid_rate}, decode_tps=${a.decode_tokens_per_sec}`);
     }
   }
-  lines.push("");
+  lines.push(
+    "",
+    "---",
+    "_Generated with [AI Systems Console](https://github.com/varunvs7692/ai-systems-console) by Varun Sahu._",
+    ""
+  );
   return lines.join("\n");
 }
 

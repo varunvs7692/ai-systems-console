@@ -175,6 +175,29 @@ test(
     await expect(page.getByText("alpha = -0.81", { exact: true })).toBeVisible();
     await expect(page.getByText(/R2=0\.912/)).toBeVisible();
 
+    // Tier 3 controls: polling toggle, Ctrl+K command palette tab jump, and snapshot export.
+    const pauseBtn = page.getByRole("button", { name: "Pause Polling" });
+    await pauseBtn.click();
+    await expect(page.getByRole("button", { name: "Resume Polling" })).toBeVisible();
+
+    await page.keyboard.press("Control+k");
+    const palette = page.getByRole("dialog", { name: "Command palette" });
+    await expect(palette).toBeVisible();
+    await palette.getByRole("searchbox", { name: "Filter commands" }).fill("Forge Agent");
+    await palette.getByRole("option", { name: /Forge Agent/ }).click();
+    await expect(palette).toBeHidden();
+    await expect(page.getByText("12 edges", { exact: true })).toBeVisible();
+
+    const jsonDownloadPromise = page.waitForEvent("download");
+    await page.getByRole("button", { name: "Export JSON" }).click();
+    const jsonDownload = await jsonDownloadPromise;
+    expect(jsonDownload.suggestedFilename()).toBe("control-plane-snapshot.json");
+
+    const mdDownloadPromise = page.waitForEvent("download");
+    await page.getByRole("button", { name: "Export MD" }).click();
+    const mdDownload = await mdDownloadPromise;
+    expect(mdDownload.suggestedFilename()).toBe("control-plane-snapshot.md");
+
     await expect(page.getByRole("alert")).toHaveCount(0);
     expect(unmockedRoutes).toEqual([]);
     expect(badResponses).toEqual([]);

@@ -1,5 +1,8 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { CommandPalette, type PaletteCommand } from "./components/CommandPalette";
+import { ErrorBoundary } from "./components/ErrorBoundary";
 import { ResearchTab } from "./ResearchTab";
+import { buildSnapshotMarkdown, triggerDownload } from "./utils/snapshot";
 import {
   isHealthyJson,
   isPrometheusText,
@@ -174,6 +177,8 @@ function renderDiffViewer(diff: string) {
 
 export default function App() {
   const [tab, setTab] = useState<TabId>("agents");
+  const [paletteOpen, setPaletteOpen] = useState(false);
+  const [pollingPaused, setPollingPaused] = useState(false);
   const [health, setHealth] = useState<HealthState>({ forge: false, rag: false, lora: false });
   const [uiError, setUiError] = useState<string | null>(null);
 
@@ -380,6 +385,11 @@ export default function App() {
     };
     void pollHealth();
     void fetchMetricsSnapshot();
+    if (pollingPaused) {
+      return () => {
+        controller.abort();
+      };
+    }
     const id = setInterval(() => {
       void pollHealth();
       void fetchMetricsSnapshot();
@@ -388,7 +398,18 @@ export default function App() {
       controller.abort();
       clearInterval(id);
     };
-  }, [fetchMetricsSnapshot]);
+  }, [fetchMetricsSnapshot, pollingPaused]);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        setPaletteOpen((prev) => !prev);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
 
   const inspectRun = async (runId: string) => {
     try {
@@ -718,10 +739,110 @@ export default function App() {
   const totalPiiRedactions = promStats.reduce((acc, s) => acc + s.piiRedactions, 0);
   const maxPr = Math.max(0.01, ...(polyglotMap?.top_pagerank.map((x) => x.score) || [0.01]));
 
+  const exportSnapshot = useCallback(
+    (format: "json" | "md") => {
+      const payload = {
+        generatedAt: new Date().toISOString(),
+        health,
+        metrics: {
+          onlineServices: metricsOnlineCount,
+          totalRequests: totalPromReqs,
+          authBlocks: totalAuthBlocks,
+          rateLimited: totalRateLimited,
+          piiRedactions: totalPiiRedactions,
+        },
+        latestRuns: runs.slice(0, 10),
+        ragFaithfulness: ragResult ? ragResult.faithfulness_score : null,
+        ragCitationCount: ragResult ? ragResult.citations.length : 0,
+        scifactArms: scifactArms.map((a) => ({
+          arm_name: a.arm_name,
+          ndcg_at_10: a.ndcg_at_10,
+          mrr_at_10: a.mrr_at_10,
+        })),
+        loraArms: loraArms.map((a) => ({
+          arm_name: a.arm_name,
+          json_valid_rate: a.json_valid_rate,
+          decode_tokens_per_sec: a.decode_tokens_per_sec,
+        })),
+      };
+      if (format === "json") {
+        triggerDownload("control-plane-snapshot.json", JSON.stringify(payload, null, 2), "application/json");
+      } else {
+        triggerDownload("control-plane-snapshot.md", buildSnapshotMarkdown(payload), "text/markdown");
+      }
+    },
+    [health, loraArms, metricsOnlineCount, ragResult, runs, scifactArms, totalAuthBlocks, totalPiiRedactions, totalPromReqs, totalRateLimited]
+  );
+
+  const paletteCommands = useMemo<PaletteCommand[]>(
+    () => [
+      { id: "tab-agents", group: "Tab", label: "1. Forge Agent, MCTS & Tree-sitter", action: () => setTab("agents") },
+      { id: "tab-rag", group: "Tab", label: "2. Contextual RAG, HyDE & SciFact", action: () => setTab("rag") },
+      { id: "tab-llm", group: "Tab", label: "3. LoRA, FlashAttn & Batching", action: () => setTab("llm") },
+      {
+        id: "tab-telemetry",
+        group: "Tab",
+        label: "4. Prometheus & MLOps",
+        action: () => {
+          setTab("telemetry");
+          void fetchMetricsSnapshot();
+        },
+      },
+      { id: "tab-research", group: "Tab", label: "5. Research & Scaling Laws", action: () => setTab("research") },
+      {
+        id: "toggle-polling",
+        group: "Action",
+        label: pollingPaused ? "Resume live polling" : "Pause live polling",
+        action: () => setPollingPaused((p) => !p),
+      },
+      { id: "refresh-metrics", group: "Action", label: "Refresh Prometheus /metrics", action: () => void fetchMetricsSnapshot() },
+      { id: "export-json", group: "Export", label: "Download snapshot (.json)", action: () => exportSnapshot("json") },
+      { id: "export-md", group: "Export", label: "Download snapshot (.md)", action: () => exportSnapshot("md") },
+    ],
+    [exportSnapshot, fetchMetricsSnapshot, pollingPaused]
+  );
+
   return (
     <>
       <header className="topbar">
-        <div className="brand">AI Systems Control Plane &mdash; Unified Frontier Observatory</div>
+        <div className="brand-row">
+          <div className="brand">AI Systems Control Plane &mdash; Unified Frontier Observatory</div>
+          <div className="quick-actions">
+            <button
+              type="button"
+              className="btn sec"
+              style={{ marginTop: 0, padding: "5px 10px" }}
+              onClick={() => setPollingPaused((p) => !p)}
+              aria-pressed={pollingPaused}
+            >
+              {pollingPaused ? "Resume Polling" : "Pause Polling"}
+            </button>
+            <button
+              type="button"
+              className="btn sec"
+              style={{ marginTop: 0, padding: "5px 10px" }}
+              onClick={() => exportSnapshot("json")}
+            >
+              Export JSON
+            </button>
+            <button
+              type="button"
+              className="btn sec"
+              style={{ marginTop: 0, padding: "5px 10px" }}
+              onClick={() => exportSnapshot("md")}
+            >
+              Export MD
+            </button>
+            <button
+              type="button"
+              className="btn sec"
+              style={{ marginTop: 0, padding: "5px 10px" }}
+              onClick={() => setPaletteOpen(true)}
+            >
+              Commands (Ctrl+K)
+            </button>
+          </div>
+        </div>
         <div className="tabs">
           <button className={`tab ${tab === "agents" ? "active" : ""}`} onClick={() => setTab("agents")}>
             1. Forge Agent, MCTS &amp; Tree-sitter
@@ -1215,9 +1336,12 @@ export default function App() {
         )}
 
         {tab === "research" && (
-          <ResearchTab forgeUrl={FORGE_URL} ragUrl={RAG_URL} loraUrl={LORA_URL} />
+          <ErrorBoundary label="Research & Scaling Laws">
+            <ResearchTab forgeUrl={FORGE_URL} ragUrl={RAG_URL} loraUrl={LORA_URL} />
+          </ErrorBoundary>
         )}
       </main>
+      <CommandPalette open={paletteOpen} commands={paletteCommands} onClose={() => setPaletteOpen(false)} />
     </>
   );
 }

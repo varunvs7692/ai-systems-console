@@ -45,7 +45,7 @@ npm run dev        # Serves UI on http://127.0.0.1:3000
 
 ## Attribution, Citation & License
 
-Built and maintained by **Varun Sahu** ([@varunvs7692](https://github.com/varunvs7692)). Licensed under the **[Apache License, Version 2.0](LICENSE)** (see [`NOTICE`](NOTICE) and [`CITATION.cff`](CITATION.cff); earlier releases `<= v0.3.0` were distributed under MIT).
+Built and maintained by **Varun Sahu** ([@varunvs7692](https://github.com/varunvs7692)). Licensed under the **[Apache License, Version 2.0](LICENSE)** (see [`NOTICE`](NOTICE) and [`CITATION.cff`](CITATION.cff); earlier releases `<= v0.3.0` were distributed under MIT, and `>= v0.3.1` are licensed under Apache-2.0).
 
 If AI Systems Console helps your observability setup or demos, please keep attribution intact and feel free to embed this optional badge:
 
@@ -57,8 +57,8 @@ If AI Systems Console helps your observability setup or demos, please keep attri
 @software{sahu2026aisystemsconsole,
   author  = {Sahu, Varun},
   title   = {AI Systems Console},
-  year    = {2026},
-  version = {0.3.0},
+  year    = {2026--2027},
+  version = {0.3.1},
   url     = {https://github.com/varunvs7692/ai-systems-console}
 }
 ```

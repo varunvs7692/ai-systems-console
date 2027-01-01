@@ -585,3 +585,96 @@ test(
     expect(pageErrors).toEqual([]);
   }
 );
+
+test(
+  "Tier 4 controls wire SARIF download, /api/route, OpenAI SSE streaming, and ErrorBoundary reset",
+  { tag: "@mocked" },
+  async ({ page }) => {
+    const pageErrors: string[] = [];
+    page.on("pageerror", (e) => pageErrors.push(String(e)));
+
+    let sawRoutedStrategy = "";
+    let researchCalls = 0;
+
+    await page.route("**/proxy/**", async (route) => {
+      const p = new URL(route.request().url()).pathname;
+      if (p.endsWith("/health")) return route.fulfill({ json: { status: "ok" } });
+      if (p.endsWith("/metrics")) return route.fulfill({ contentType: "text/plain", body: "http_requests_total 2\n" });
+      if (p.endsWith("/api/tasks")) return route.fulfill({ json: [] });
+      if (p.endsWith("/api/runs")) return route.fulfill({ json: [] });
+      if (p.endsWith("/api/approvals")) return route.fulfill({ json: [] });
+      if (p.endsWith("/api/polyglot-map")) {
+        return route.fulfill({ json: { languages: ["python"], files_indexed: 2, cross_file_edges: 1, top_pagerank: [] } });
+      }
+      if (p.endsWith("/api/audit")) {
+        return route.fulfill({
+          json: {
+            version: "2.1.0",
+            runs: [{ results: [{ ruleId: "forge/os_system", level: "error" }] }],
+          },
+        });
+      }
+      if (p.endsWith("/api/route")) {
+        return route.fulfill({
+          json: { strategy: "graph_hybrid_rrf", reason: "Multi-hop architecture query", confidence: 0.91 },
+        });
+      }
+      if (p.endsWith("/api/query/stream")) {
+        const body = route.request().postDataJSON() as { strategy?: string };
+        sawRoutedStrategy = String(body.strategy || "");
+        const sse =
+          'data: {"stage":"complete","response":{"answer":"Routed answer","abstained":false,"faithfulness_score":0.95,"cache_hit":false,"latency_ms":18,"citations":[]}}\n\n';
+        return route.fulfill({ status: 200, contentType: "text/event-stream", body: sse });
+      }
+      if (p.endsWith("/api/benchmark")) return route.fulfill({ json: { report: { arms: [] } } });
+      if (p.endsWith("/v1/chat/completions")) {
+        const sse = [
+          'data: {"id":"c1","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"role":"assistant","content":"Hello"},"finish_reason":null}]}',
+          'data: {"id":"c1","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"content":" SSE!"},"finish_reason":null}]}',
+          'data: {"id":"c1","object":"chat.completion.chunk","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}',
+          "data: [DONE]",
+          "",
+        ].join("\n\n");
+        return route.fulfill({ status: 200, contentType: "text/event-stream", body: sse });
+      }
+      if (p.endsWith("/proxy/lora/api/research/summary")) {
+        researchCalls += 1;
+        if (researchCalls === 1) {
+          return route.fulfill({ json: { scaling_law: { points: [{ scale_name: "broken" }] } } });
+        }
+        return route.fulfill({ json: {} });
+      }
+      if (p.endsWith("/api/research/summary")) return route.fulfill({ json: {} });
+      return route.fulfill({ status: 404, json: { detail: `unmocked ${p}` } });
+    });
+
+    await page.goto("/");
+    await expect(page.getByText("forge-agent (:8000): ONLINE")).toBeVisible();
+
+    const sarifDownloadPromise = page.waitForEvent("download");
+    await page.getByRole("button", { name: "Download Audit SARIF" }).click();
+    const sarifDownload = await sarifDownloadPromise;
+    expect(sarifDownload.suggestedFilename()).toBe("forge-audit.sarif");
+    await expect(page.getByText("Downloaded forge-audit.sarif (1 finding(s))")).toBeVisible();
+
+    await page.getByRole("button", { name: /2\. Contextual RAG/ }).click();
+    await page.getByLabel(/Auto-Route Query/).check();
+    await page.getByRole("button", { name: "Execute Search" }).click();
+    await expect(page.getByText(/Auto-Route: graph_hybrid_rrf/)).toBeVisible();
+    await expect(page.getByText(/confidence=0\.91/)).toBeVisible();
+    await expect(page.getByText("Routed answer")).toBeVisible();
+    expect(sawRoutedStrategy).toBe("graph_hybrid_rrf");
+
+    await page.getByRole("button", { name: /3\. LoRA/ }).click();
+    await page.getByLabel(/Use OpenAI \/v1\/chat\/completions/).check();
+    await page.getByRole("button", { name: "Generate Tokens" }).click();
+    await expect(page.locator("pre")).toContainText("Hello SSE!");
+    await expect(page.locator("pre")).toContainText("mode=openai_sse");
+
+    await page.getByRole("button", { name: /5\. Research/ }).click();
+    await expect(page.getByText(/Research & Scaling Laws encountered a rendering error/)).toBeVisible();
+    await page.getByRole("button", { name: "Reset Panel" }).click();
+    await expect(page.getByText(/Closed-Loop Data Flywheel/)).toBeVisible();
+    expect(pageErrors).toEqual([]);
+  }
+);
